@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest
+pillow==13.0.0  # only tools/make_icon.py; not shipped
