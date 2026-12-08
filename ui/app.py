@@ -41,7 +41,7 @@ from ui.tools import (
 )
 
 APP = "Pahina PDF"
-VERSION = "1.1.0"
+VERSION = "1.1.3"
 RECENT_MAX = 15
 PASSWORD_TRIES = 3
 ZOOMS = ["Fit page", "Fit width", "Actual size"] + [f"{p}%" for p in (10, 25, 50, 75, 100, 125, 150, 200, 300, 400, 800)]

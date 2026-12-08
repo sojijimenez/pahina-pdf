@@ -4,7 +4,7 @@ A free program to read and edit PDF files on Windows.
 
 ## Download
 
-Short link: <https://bit.ly/Pahina-download>
+Download: <https://github.com/sojijimenez/pahina-pdf/releases/latest>
 
 Get the newest setup file from the [Releases page](https://github.com/sojijimenez/pahina-pdf/releases/latest)
 (`PahinaPDF-Setup-x.y.z.exe`), then run it.

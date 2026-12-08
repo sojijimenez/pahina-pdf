@@ -2,6 +2,7 @@
 import os
 import sys
 
+import numpy as np
 import pymupdf
 
 from pdfcore.marks import to_unrotated
@@ -14,9 +15,56 @@ def tessdata_dir():
     return os.path.join(base, "resources", "tessdata")
 
 
+def _long_runs(dark, length):
+    """Pixels that belong to a dark run of at least `length` pixels along each row."""
+    h, w = dark.shape
+    if length >= w:
+        return np.zeros_like(dark)
+    c = np.zeros((h, w + 1), np.int32)
+    np.cumsum(dark, axis=1, out=c[:, 1:])
+    full = (c[:, length:] - c[:, :-length]) == length  # a run of `length` starts here
+    f = np.zeros((h, full.shape[1] + 1), np.int32)
+    np.cumsum(full, axis=1, out=f[:, 1:])
+    idx = np.arange(w)
+    hi = np.minimum(idx, full.shape[1] - 1) + 1
+    lo = np.maximum(idx - length + 1, 0)
+    return (f[:, hi] - f[:, lo]) > 0
+
+
+def _remove_ruled_lines(pix, dpi):
+    """Whiten the ruled lines of tables and forms. Tesseract reads cell borders as "|" or "I" and loses table rows."""
+    a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width].copy()
+    dark = a < 170
+    # A scanned line is slightly tilted: it steps up or down a pixel every so often. Thickening the dark pixels by
+    # one pixel across the line keeps it one unbroken run.
+    tall = dark.copy()
+    tall[1:] |= dark[:-1]
+    tall[:-1] |= dark[1:]
+    wide = dark.copy()
+    wide[:, 1:] |= dark[:, :-1]
+    wide[:, :-1] |= dark[:, 1:]
+    across = _long_runs(tall, max(20, round(dpi * 0.4)))  # horizontal: 0.4 inch, longer than any word's stroke
+    down = _long_runs(wide.T.copy(), max(20, round(dpi * 0.3))).T  # vertical: 0.3 inch, taller than any letter
+    # A line is also thin: at most 0.03 inch (about 2 pt) across, measured with the crossing lines taken out. The
+    # stems of big heading letters (30 pt and up) are taller than 0.3 inch but thicker than that, so they stay.
+    thick = max(3, round(dpi * 0.03)) + 1
+    ruled = across & ~_long_runs((dark & ~down).T.copy(), thick).T
+    ruled |= down & ~_long_runs(dark & ~across, thick)
+    if not ruled.any():
+        return pix
+    grow = ruled.copy()  # take the line's grey edges too
+    grow[1:] |= ruled[:-1]
+    grow[:-1] |= ruled[1:]
+    grow[:, 1:] |= ruled[:, :-1]
+    grow[:, :-1] |= ruled[:, 1:]
+    a[grow & (a < 230)] = 255
+    return pymupdf.Pixmap(pymupdf.csGRAY, pix.width, pix.height, a.tobytes(), 0)
+
+
 def _read_words(page, dpi):
     """OCR the page as displayed (rotation applied) on a scratch page: OCR of a /Rotate page itself drops words."""
-    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, annots=False)
+    # The cleaning happens only on this scratch copy; the page picture itself is never changed.
+    pix = _remove_ruled_lines(page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, annots=False), dpi)
     scratch = pymupdf.open().new_page(width=page.rect.width, height=page.rect.height)
     scratch.insert_image(scratch.rect, pixmap=pix)
     tp = scratch.get_textpage_ocr(dpi=dpi, full=True, language="eng", tessdata=tessdata_dir())

@@ -33,12 +33,15 @@ STATES = {QPrinter.PrinterState.Idle: "Ready", QPrinter.PrinterState.Active: "Bu
           QPrinter.PrinterState.Error: "Not working"}
 
 
-def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progress=None) -> int:
+def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progress=None, follow_sheets=False) -> int:
     """Paint each side of `sheets` on the printer, one printed page each. Returns the number of sides printed.
     Pictures are drawn at the printer's resolution, but never above `dpi_cap` (a 1200 dpi page would be gigabytes).
     `progress(done, total)` is called before each side; if it returns True the job is cancelled."""
     dpi = min(printer.resolution(), dpi_cap)
     painter = QPainter()
+    turn_to = lambda page: (QPageLayout.Orientation.Landscape if page.rect.width > page.rect.height else QPageLayout.Orientation.Portrait)
+    if follow_sheets and sheets.page_count:  # Auto orientation: the paper turns with each sheet; otherwise it stays as chosen
+        printer.setPageOrientation(turn_to(sheets[0]))
     if not painter.begin(printer):
         raise ValueError("The printer could not be started. Check that it is on and not busy, then try again.")
     printed = 0
@@ -48,6 +51,9 @@ def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progr
                 printer.abort()
                 break
             if i:
+                want = turn_to(page)  # each sheet prints in its own orientation, so a landscape page is not squeezed onto portrait paper
+                if follow_sheets and want != printer.pageLayout().orientation():
+                    printer.setPageOrientation(want)
                 printer.newPage()
             pix = page.get_pixmap(dpi=dpi, alpha=False)
             image = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
@@ -62,6 +68,9 @@ def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progr
 
 
 class PrintDialog(QDialog):
+    _kept = {}  # printer name -> the settings chosen in its own window; lives until the program closes, so every PDF prints the same
+    _last_printer = None
+
     def __init__(self, tab):
         super().__init__(tab.window())
         self.tab = tab
@@ -219,7 +228,8 @@ class PrintDialog(QDialog):
     def _fill_printers(self):
         """The default printer first, then the others."""
         infos = QPrinterInfo.availablePrinters()
-        names = sorted((i.printerName() for i in infos), key=lambda n: (n != QPrinterInfo.defaultPrinterName(), n.lower()))
+        names = sorted((i.printerName() for i in infos),
+                       key=lambda n: (n != PrintDialog._last_printer, n != QPrinterInfo.defaultPrinterName(), n.lower()))
         self.printer_box.blockSignals(True)
         self.printer_box.clear()
         self.printer_box.addItems(names)
@@ -238,7 +248,7 @@ class PrintDialog(QDialog):
         if info.isNull():
             return
         self.printer = QPrinter(info, QPrinter.PrinterMode.HighResolution)
-        self.devmode = None  # what was set in another printer's own window is not for this one
+        self.devmode = PrintDialog._kept.get(name)  # this printer's own-window settings from earlier in this session
         self.printer_settings.setEnabled(True)
         self.printer_status.setText("Offline (set in Windows)" if driver.is_offline(name) else
                                     STATES.get(info.state(), "Ready") + (" (network)" if info.isRemote() else ""))
@@ -251,6 +261,8 @@ class PrintDialog(QDialog):
         self.duplex_box.setToolTip("" if can else "This printer cannot print on both sides.")
         if not can:
             self.duplex_box.setCurrentIndex(0)
+        if self.devmode is not None:
+            self._read_devmode(self.devmode)
         self._settings_changed()
 
     def _fill_paper(self, info):
@@ -328,7 +340,8 @@ class PrintDialog(QDialog):
         return len(booklet_order(len(pages))) if s["booklet"] else math.ceil(len(pages) / s["per_sheet"])
 
     def make_sheets(self, pages: list[int]) -> pymupdf.Document:
-        return impose(self.tab.pdf.doc, pages, self.sheet_size(), **self.settings())
+        follow = self.orientation_box.currentText() == "Auto"
+        return impose(self.tab.pdf.doc, pages, self.sheet_size(), follow_page=follow, **self.settings())
 
     def apply_to_printer(self, printer: QPrinter) -> QPrinter:
         """Give the printer what the window says: paper, orientation, two-sided, copies when it can make them itself."""
@@ -377,7 +390,8 @@ class PrintDialog(QDialog):
             self.message.setStyleSheet(f"color: {theme.RED};")
             self.message.setText(f"The printer's own settings window could not be opened ({e}). This print uses its usual settings.")
             return False
-        self.devmode = dm
+        self.devmode = PrintDialog._kept[name] = dm
+        PrintDialog._last_printer = name
         self.message.setText("")
         self._read_devmode(dm)
         return True
@@ -464,7 +478,7 @@ class PrintDialog(QDialog):
             with driver.chosen_settings(self.printer.printerName(), self._job_devmode()):
                 if self.devmode is not None and not self.printer.outputFileName():
                     self.printer = self.apply_to_printer(QPrinter(QPrinterInfo.printerInfo(self.printer.printerName()), QPrinter.PrinterMode.HighResolution))
-                printed = print_sheets(self.printer, sheets, progress=self._step)
+                printed = print_sheets(self.printer, sheets, progress=self._step, follow_sheets=self.orientation_box.currentText() == "Auto")
         except (ValueError, OSError) as e:
             self.message.setText(str(e))
             self.message.setStyleSheet(f"color: {theme.RED};")

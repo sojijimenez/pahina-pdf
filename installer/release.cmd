@@ -22,7 +22,7 @@ del /q "%PUB%\AGENTS.md" 2>nul
 
 pushd "%PUB%"
 git add -A
-git diff --cached --quiet || git commit -q -m "Pahina PDF %V"
+git diff --cached --quiet || git commit -q -m "Pahina PDF %V%"
 git push -u origin HEAD || exit /b 1
 popd
 

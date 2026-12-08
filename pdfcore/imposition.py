@@ -17,9 +17,10 @@ def booklet_order(n):
     return sides
 
 
-def impose(doc, pages, sheet, per_sheet=1, scale="fit", percent=100, booklet=False, valign="top", halign="center"):
+def impose(doc, pages, sheet, per_sheet=1, scale="fit", percent=100, booklet=False, valign="top", halign="center", follow_page=False):
     """valign (top, middle, bottom) and halign (left, center, right) place a page inside its cell at actual size or a custom percent;
-    fit to paper is always centred."""
+    fit to paper is always centred. follow_page: each sheet is turned portrait or landscape to match its first page
+    (not for booklets), so a mixed document keeps its landscape pages landscape."""
     if per_sheet not in _GRID:
         raise ValueError("Pages per sheet must be 1, 2, 4, 6, 9 or 16.")
     if valign not in ("top", "middle", "bottom") or halign not in ("left", "center", "right"):
@@ -31,8 +32,7 @@ def impose(doc, pages, sheet, per_sheet=1, scale="fit", percent=100, booklet=Fal
     else:
         sides = [list(pages[i:i + per_sheet]) for i in range(0, len(pages), per_sheet)]
     short, long_ = _GRID[per_sheet]
-    cols, rows = (long_, short) if w >= h else (short, long_)
-    cw, ch = w / cols, h / rows
+    paper = (min(w, h), max(w, h))
     # show_pdf_page ignores a source page's /Rotate and crops wrongly on rotated pages (PyMuPDF 1.28), so
     # draw from a copy with /Rotate cleared and turn each page upright with rotate= instead.
     src, turn = pymupdf.open("pdf", doc.tobytes()), {}
@@ -45,6 +45,11 @@ def impose(doc, pages, sheet, per_sheet=1, scale="fit", percent=100, booklet=Fal
         src[p].set_rotation(0)
     out = pymupdf.open()
     for side in sides:
+        if follow_page and not booklet:
+            first = doc[side[0]].rect
+            w, h = (paper[1], paper[0]) if first.width > first.height else paper
+        cols, rows = (long_, short) if w >= h else (short, long_)
+        cw, ch = w / cols, h / rows
         sheet_page = out.new_page(width=w, height=h)
         for slot, page_no in enumerate(side):
             if page_no < 0:

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from PySide6.QtCore import QThread, Signal
 
 RELEASES_URL = "https://github.com/sojijimenez/pahina-pdf/releases/latest"
-DOWNLOAD_URL = "https://bit.ly/Pahina-download"  # short link to RELEASES_URL; the destination is never edited (paid on this plan)
+DOWNLOAD_URL = "https://github.com/sojijimenez/pahina-pdf/releases/latest"
 LATEST_URL = RELEASES_URL + "/download/latest.json"
 TIMEOUT_SECONDS = 5
 RECHECK_AFTER = timedelta(hours=12)

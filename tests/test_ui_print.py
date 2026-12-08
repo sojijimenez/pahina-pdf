@@ -16,6 +16,19 @@ from ui.printing import PrintDialog, print_sheets
 A4 = (595, 842)
 
 
+@pytest.fixture(autouse=True)
+def fresh_session():
+    PrintDialog._kept.clear(); PrintDialog._last_printer = None
+
+
+def test_driver_settings_carry_to_the_next_file_in_the_session(qapp, text_pdf, fake_driver):
+    t = shown(MainWindow(), text_pdf)
+    d = a_real_printer(PrintDialog(t)); assert d.open_printer_settings()
+    again = PrintDialog(t)  # another file, same session
+    assert again.devmode is d.devmode and again.printer_box.currentText() == d.printer_box.currentText()
+    assert again.copies.value() == d.copies.value() and again.orientation_box.currentText() == d.orientation_box.currentText()
+
+
 def pdf_printer(path, resolution=QPrinter.PrinterMode.HighResolution):
     p = QPrinter(resolution); p.setOutputFormat(QPrinter.OutputFormat.PdfFormat); p.setOutputFileName(str(path))
     p.setPageSize(QPageSize(QPageSize.PageSizeId.A4)); return p
@@ -47,6 +60,17 @@ def test_print_to_pdf_file(qapp, text_pdf, tmp_path):
     p = pdf_printer(tmp_path / "p.pdf"); sheets = impose(open_(text_pdf), list(range(10)), (595, 842), per_sheet=4)
     assert print_sheets(p, sheets, dpi_cap=100) == 3
     assert pymupdf.open(tmp_path / "p.pdf").page_count == 3
+
+
+def test_mixed_orientation_prints_each_page_in_its_own_orientation(qapp, tmp_path):
+    src = pymupdf.open()
+    for w, h in ((595, 842), (842, 595), (595, 842)):
+        src.new_page(width=w, height=h).insert_text((100, 100), "x")
+    sheets = impose(src, [0, 1, 2], A4, follow_page=True)
+    assert [(round(s.rect.width), round(s.rect.height)) for s in sheets] == [(595, 842), (842, 595), (595, 842)]
+    assert print_sheets(pdf_printer(tmp_path / "m.pdf"), sheets, dpi_cap=100, follow_sheets=True) == 3
+    out = pymupdf.open(tmp_path / "m.pdf")
+    assert [p.rect.width > p.rect.height for p in out] == [False, True, False]
 
 
 def test_options_preview_updates(qapp, text_pdf):
