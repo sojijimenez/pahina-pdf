@@ -14,7 +14,8 @@ def code_and_installer_files():
 
 
 def test_no_old_app_name_in_code_tests_or_installer():
-    hits = [f"{f.relative_to(ROOT)}: {old}" for f in code_and_installer_files() for old in OLD if old.lower() in f.read_text("utf-8", "ignore").lower()]
+    hits = [f"{f.relative_to(ROOT)}: {old}" for f in code_and_installer_files() for old in OLD
+            if old.lower() in f.read_text("utf-8", "ignore").replace("Apps/" + OLD[0], "").lower()]  # the project folder keeps the old name (release.cmd)
     assert hits == []
 
 

@@ -14,12 +14,13 @@ set "PUB=_working\public-repo"
 if not exist "%PUB%\.git" git clone https://github.com/sojijimenez/pahina-pdf.git "%PUB%" || exit /b 1
 for /d %%d in ("%PUB%\*") do rmdir /s /q "%%d"
 del /q "%PUB%\*" 2>nul
-set "FOLDER=Apps/PDF"
-set "FOLDER=%FOLDER% Reader"
-git archive HEAD:"%FOLDER%" | tar -x -C "%PUB%" || exit /b 1
+rem run from the repo root: inside a subfolder git archive leaves everything out
+git -C ..\.. archive "HEAD:Apps/PDF Reader" | tar -x -C "%PUB%" || exit /b 1
+if not exist "%PUB%\ui\app.py" (echo The source copy is empty. & exit /b 1)
 for %%d in (.claude _working) do if exist "%PUB%\%%d" rmdir /s /q "%PUB%\%%d"
 del /q "%PUB%\AGENTS.md" 2>nul
 
+if not exist "%PUB%\.git" (echo %PUB% has no .git: delete the folder and run again. & exit /b 1)
 pushd "%PUB%"
 git add -A
 git diff --cached --quiet || git commit -q -m "Pahina PDF %V%"

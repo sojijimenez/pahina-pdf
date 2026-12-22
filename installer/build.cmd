@@ -1,6 +1,6 @@
 @echo off
 rem Build the installer. Run from anywhere; it works in the project root.
-rem Output: dist\PahinaPDF\PahinaPDF.exe and dist\installer\PahinaPDF-Setup-1.1.0.exe
+rem Output: dist\PahinaPDF\PahinaPDF.exe and dist\installer\PahinaPDF-Setup-<version>.exe
 setlocal
 cd /d "%~dp0.."
 
@@ -15,10 +15,14 @@ call :freeze || (
 
 set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if not exist "%ISCC%" set "ISCC=iscc"
-"%ISCC%" installer\pahinapdf.iss || goto :fail
+for /f "tokens=3" %%v in ('findstr /b "VERSION" ui\app.py') do set "V=%%~v"
+set "SETUP=dist\installer\PahinaPDF-Setup-%V%.exe"
+"%ISCC%" installer\pahinapdf.iss > build\iscc.txt || (type build\iscc.txt & goto :fail)
+rem what is really inside: stops here and deletes the setup file if anything private was packed
+.venv\Scripts\python installer\check_setup.py build\iscc.txt "%SETUP%" || goto :fail
 
 echo.
-echo Built dist\installer\PahinaPDF-Setup-1.1.0.exe
+echo Built %SETUP%
 exit /b 0
 
 :freeze

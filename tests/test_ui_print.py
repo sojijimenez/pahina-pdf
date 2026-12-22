@@ -487,3 +487,83 @@ def test_offline_printer_says_so(qapp, text_pdf, monkeypatch):
 def test_the_settings_button_is_off_when_there_is_no_printer(qapp, text_pdf, monkeypatch):
     monkeypatch.setattr(QPrinterInfo, "availablePrinters", staticmethod(lambda: []))
     assert not PrintDialog(shown(MainWindow(), text_pdf)).printer_settings.isEnabled()
+
+
+# ---- 1.1.4: Auto keeps following each page, and no edge is cut ---------------------------------------------
+
+def mixed_file(path):
+    """Four pages, portrait and landscape in turn, each with its number and a red frame 8 points from every edge."""
+    src = pymupdf.open()
+    for i, (w, h) in enumerate(((595, 842), (842, 595), (595, 842), (842, 595))):
+        p = src.new_page(width=w, height=h)
+        p.draw_rect((8.5, 8.5, w - 8.5, h - 8.5), color=(1, 0, 0), width=6)
+        p.insert_text((90, 160), str(i + 1), fontsize=90)
+    src.save(path); return str(path)
+
+
+def frame(page) -> tuple:
+    """The outer edges of the red frame on a printed page: left, right, top, bottom, in points."""
+    px = page.get_pixmap(dpi=72, alpha=False)
+    red = lambda x, y: px.pixel(x, y)[0] > 180 and px.pixel(x, y)[1] < 120
+    xs = [x for x in range(px.width) if red(x, px.height // 2)]; ys = [y for y in range(px.height) if red(px.width // 2, y)]
+    return xs[0], px.width - 1 - xs[-1], ys[0], px.height - 1 - ys[-1]
+
+
+def test_nothing_is_shifted_or_cut_on_a_printer_with_margins(qapp, tmp_path):
+    from PySide6.QtCore import QMarginsF
+    src = open_(mixed_file(tmp_path / "s.pdf")); sheets = impose(src, [0, 1, 2, 3], A4, scale="actual", follow_page=True)
+    p = pdf_printer(tmp_path / "o.pdf"); p.setPageMargins(QMarginsF(3, 3, 3, 3), QPageLayout.Unit.Millimeter)
+    assert print_sheets(p, sheets, dpi_cap=100, follow_sheets=True) == 4
+    out = pymupdf.open(tmp_path / "o.pdf")
+    assert [pg.rect.width > pg.rect.height for pg in out] == [False, True, False, True]
+    for pg in out:
+        assert all(4 <= edge <= 8 for edge in frame(pg)), frame(pg)
+
+
+def test_printer_settings_then_ok_leaves_auto_on(qapp, tmp_path, fake_driver):
+    """Settings for the tray or colour, then OK, used to switch Auto to the first page's orientation for the whole job."""
+    t = shown(MainWindow(), mixed_file(tmp_path / "s.pdf")); d = a_real_printer(PrintDialog(t))
+    assert d.orientation_box.currentText() == "Auto"
+    fake_driver["set"] = (9, 1, 1, 1)  # the orientation we sent (page 1 is portrait) comes back as it was
+    assert d.open_printer_settings() and d.orientation_box.currentText() == "Auto"
+    assert [s.rect.width > s.rect.height for s in d.make_sheets([0, 1, 2, 3])] == [False, True, False, True]
+    assert PrintDialog(t).orientation_box.currentText() == "Auto"  # and for the next file of the session
+
+
+def test_an_orientation_changed_in_the_drivers_window_still_wins(qapp, tmp_path, fake_driver):
+    t = shown(MainWindow(), mixed_file(tmp_path / "s.pdf")); d = a_real_printer(PrintDialog(t))
+    fake_driver["set"] = (9, 2, 1, 1)
+    assert d.open_printer_settings() and d.orientation_box.currentText() == "Landscape"
+    assert PrintDialog(t).orientation_box.currentText() == "Landscape"
+
+
+def test_a_job_that_stops_halfway_is_said_and_not_called_printed(qapp, tmp_path, monkeypatch):
+    t = shown(MainWindow(), mixed_file(tmp_path / "s.pdf")); d = PrintDialog(t); d.printer = pdf_printer(tmp_path / "o.pdf")
+    calls = []
+    monkeypatch.setattr(QPrinter, "newPage", lambda self: calls.append(1) or len(calls) < 2)
+    assert d.print_chosen() == 0 and d.result() != QDialog.DialogCode.Accepted
+    assert "after page 2 of 4" in d.message.text()
+
+
+@pytest.mark.parametrize("user_pw", ["secret", ""])
+def test_saving_after_print_preview_keeps_the_text_of_a_protected_file(qapp, tmp_path, monkeypatch, user_pw):
+    path = tmp_path / "protected.pdf"
+    doc = pymupdf.open()
+    for i in range(3):
+        doc.new_page().insert_text((72, 72), f"Page {i + 1}", fontsize=20)
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=user_pw, owner_pw="owner")
+    w = MainWindow()
+    monkeypatch.setattr("ui.app.QInputDialog.getText", lambda *a, **k: (user_pw, True))
+    tab = shown(w, str(path))
+    dialog = PrintDialog(tab)
+    dialog.show(); QApplication.processEvents()
+    dialog.close()
+
+    out = tmp_path / "saved.pdf"
+    tab.pdf.save(str(out))
+
+    saved = pymupdf.open(out)
+    assert saved.needs_pass == bool(user_pw)
+    if user_pw:
+        saved.authenticate(user_pw)
+    assert [page.get_text().split() for page in saved] == [["Page", str(i + 1)] for i in range(3)]

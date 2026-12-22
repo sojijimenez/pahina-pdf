@@ -38,6 +38,7 @@ def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progr
     Pictures are drawn at the printer's resolution, but never above `dpi_cap` (a 1200 dpi page would be gigabytes).
     `progress(done, total)` is called before each side; if it returns True the job is cancelled."""
     dpi = min(printer.resolution(), dpi_cap)
+    printer.setFullPage(True)  # the sheet is as big as the paper: start at its corner, not inside the printer's margins (that shifts and cuts it)
     painter = QPainter()
     turn_to = lambda page: (QPageLayout.Orientation.Landscape if page.rect.width > page.rect.height else QPageLayout.Orientation.Portrait)
     if follow_sheets and sheets.page_count:  # Auto orientation: the paper turns with each sheet; otherwise it stays as chosen
@@ -54,7 +55,9 @@ def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progr
                 want = turn_to(page)  # each sheet prints in its own orientation, so a landscape page is not squeezed onto portrait paper
                 if follow_sheets and want != printer.pageLayout().orientation():
                     printer.setPageOrientation(want)
-                printer.newPage()
+                if not printer.newPage():
+                    raise ValueError(f"The printer stopped after page {printed} of {sheets.page_count}. Check its paper and that it is on, "
+                                     "then print the remaining pages.")
             pix = page.get_pixmap(dpi=dpi, alpha=False)
             image = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
             target = printer.pageLayout().fullRectPixels(printer.resolution())
@@ -68,7 +71,7 @@ def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progr
 
 
 class PrintDialog(QDialog):
-    _kept = {}  # printer name -> the settings chosen in its own window; lives until the program closes, so every PDF prints the same
+    _kept = {}  # printer name -> (the settings chosen in its own window, our orientation choice then); lives until the program closes, so every PDF prints the same
     _last_printer = None
 
     def __init__(self, tab):
@@ -248,7 +251,7 @@ class PrintDialog(QDialog):
         if info.isNull():
             return
         self.printer = QPrinter(info, QPrinter.PrinterMode.HighResolution)
-        self.devmode = PrintDialog._kept.get(name)  # this printer's own-window settings from earlier in this session
+        self.devmode, orientation = PrintDialog._kept.get(name, (None, ""))  # this printer's own-window settings from earlier in this session
         self.printer_settings.setEnabled(True)
         self.printer_status.setText("Offline (set in Windows)" if driver.is_offline(name) else
                                     STATES.get(info.state(), "Ready") + (" (network)" if info.isRemote() else ""))
@@ -262,7 +265,7 @@ class PrintDialog(QDialog):
         if not can:
             self.duplex_box.setCurrentIndex(0)
         if self.devmode is not None:
-            self._read_devmode(self.devmode)
+            self._read_devmode(self.devmode, orientation)
         self._settings_changed()
 
     def _fill_paper(self, info):
@@ -341,7 +344,12 @@ class PrintDialog(QDialog):
 
     def make_sheets(self, pages: list[int]) -> pymupdf.Document:
         follow = self.orientation_box.currentText() == "Auto"
-        return impose(self.tab.pdf.doc, pages, self.sheet_size(), follow_page=follow, **self.settings())
+        doc = self.tab.pdf.doc
+        if doc.metadata.get("encryption"):
+            # impose copies the document with tobytes(), which spoils a protected one: its next save came out blank
+            # shortcut: a whole copy for every sheet shown, keep one while the window is open if that is slow
+            doc = self.tab.pdf.copy_doc()
+        return impose(doc, pages, self.sheet_size(), follow_page=follow, **self.settings())
 
     def apply_to_printer(self, printer: QPrinter) -> QPrinter:
         """Give the printer what the window says: paper, orientation, two-sided, copies when it can make them itself."""
@@ -363,13 +371,13 @@ class PrintDialog(QDialog):
         return driver.fill(dm, paper_id=self.paper().windowsId() or None, landscape=self.orientation() == QPageLayout.Orientation.Landscape,
                            duplex=key, copies=self.copies.value())
 
-    def _read_devmode(self, dm):
-        """What was chosen in the printer's own window, shown in this one: paper, orientation, two-sided, copies."""
+    def _read_devmode(self, dm, orientation: str):
+        """What was chosen in the printer's own window, shown in this one: paper, two-sided, copies, and `orientation` (our box's words)."""
         for i in range(self.paper_box.count()):
             if self.paper_box.itemData(i).windowsId() == dm.PaperSize:
                 self.paper_box.setCurrentIndex(i)
                 break
-        self.orientation_box.setCurrentText("Landscape" if dm.Orientation == 2 else "Portrait")
+        self.orientation_box.setCurrentText(orientation)
         slot = {1: 0, 2: 1, 3: 2}.get(dm.Duplex)
         if slot is not None and self.duplex_box.isEnabled() and self.duplex_box.model().item(slot).isEnabled():
             self.duplex_box.setCurrentIndex(slot)
@@ -384,16 +392,20 @@ class PrintDialog(QDialog):
             if dm is None:
                 raise OSError("this printer gave no settings")
             self._fill_devmode(dm)
+            sent = dm.Orientation
             if not driver.edit(int(self.winId()), name, dm):
                 return False
         except Exception as e:  # pywin32 and the driver raise several kinds of error
             self.message.setStyleSheet(f"color: {theme.RED};")
             self.message.setText(f"The printer's own settings window could not be opened ({e}). This print uses its usual settings.")
             return False
-        self.devmode = PrintDialog._kept[name] = dm
+        # the printer knows only portrait and landscape: Auto stays Auto unless the orientation was changed in its window
+        orientation = self.orientation_box.currentText() if dm.Orientation == sent else "Landscape" if dm.Orientation == 2 else "Portrait"
+        self.devmode = dm
+        PrintDialog._kept[name] = (dm, orientation)
         PrintDialog._last_printer = name
         self.message.setText("")
-        self._read_devmode(dm)
+        self._read_devmode(dm, orientation)
         return True
 
     # ---- the preview ----------------------------------------------------------------------------------

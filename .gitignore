@@ -4,3 +4,5 @@ dist/
 __pycache__/
 resources/tessdata/*.traineddata
 _working/screenshots/
+_working/samples/
+/*.pdf

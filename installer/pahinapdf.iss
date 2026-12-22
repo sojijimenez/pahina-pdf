@@ -2,7 +2,7 @@
 ; Installs for the current user only: no administrator rights, nothing outside the user's own folders and HKCU.
 
 #define AppName "Pahina PDF"
-#define AppVersion "1.1.3"
+#define AppVersion "1.1.4"
 #define AppExe "PahinaPDF.exe"
 
 [Setup]
@@ -31,8 +31,31 @@ Name: "desktopicon"; Description: "Put a Pahina PDF shortcut on the desktop"; Fl
 ; the program (PyInstaller one-folder build)
 Source: "..\dist\PahinaPDF\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-; AGPL-3.0: the people you give the program to must be able to get its source, so it goes along (no .venv, .claude, build, dist, _working)
-Source: "..\*"; DestDir: "{app}\source"; Excludes: ".venv\*,.claude\*,build\*,dist\*,_working\*,.pytest_cache\*,__pycache__,*.pyc,*.pyo,resources\tessdata\*.traineddata,*.tmp"; Flags: recursesubdirs ignoreversion
+; AGPL-3.0: the people you give the program to must be able to get its source, so it goes along. A SAFE LIST, never the whole folder:
+; a file left in the project folder (a PDF, a letter) must not travel. installer\check_setup.py checks what was really packed.
+Source: "..\LICENSE"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "..\.gitignore"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "..\main.py"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "..\pytest.ini"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "..\requirements.txt"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "..\requirements-dev.txt"; DestDir: "{app}\source"; Flags: ignoreversion
+Source: "..\resources\app.ico"; DestDir: "{app}\source\resources"; Flags: ignoreversion
+Source: "..\ui\*.py"; DestDir: "{app}\source\ui"; Flags: ignoreversion
+Source: "..\pdfcore\*.py"; DestDir: "{app}\source\pdfcore"; Flags: ignoreversion
+Source: "..\tests\*.py"; DestDir: "{app}\source\tests"; Flags: ignoreversion
+Source: "..\tools\*.py"; DestDir: "{app}\source\tools"; Flags: ignoreversion
+Source: "README_FIRST.txt"; DestDir: "{app}\source\installer"; Flags: ignoreversion
+Source: "build.cmd"; DestDir: "{app}\source\installer"; Flags: ignoreversion
+Source: "release.cmd"; DestDir: "{app}\source\installer"; Flags: ignoreversion
+Source: "pahinapdf.iss"; DestDir: "{app}\source\installer"; Flags: ignoreversion
+Source: "pahinapdf.spec"; DestDir: "{app}\source\installer"; Flags: ignoreversion
+Source: "check_setup.py"; DestDir: "{app}\source\installer"; Flags: ignoreversion
+
+[InstallDelete]
+; an update leaves only the source code here
+Type: files; Name: "{app}\source\*.pdf"
+Type: files; Name: "{app}\source\AGENTS.md"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
