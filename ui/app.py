@@ -48,8 +48,7 @@ from ui.tools import (
 
 APP = "Pahina PDF"
 BRAND = f"{APP} by sojicreates"
-DISCLAIMER = "A personal project, not an official tool of COA."
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 RECENT_MAX = 15
 START_RECENT = 6
 PASSWORD_TRIES = 3
@@ -333,7 +332,6 @@ class StartScreen(QWidget):
         self.recent_box = QVBoxLayout()
         column.addLayout(self.recent_box)
         column.addStretch(2)
-        label(DISCLAIMER, f"color: {theme.SLATE};")
 
     def show_recent(self, files):
         while self.recent_box.count():
@@ -1192,7 +1190,7 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(f"About {APP}")
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
-            f"<b>{BRAND}</b><br>Version {VERSION}. A free program to read and edit PDF files.<br>{DISCLAIMER}<br><br>"
+            f"<b>{BRAND}</b><br>Version {VERSION}. A free program to read and edit PDF files.<br><br>"
             "This program is free software under the GNU Affero General Public License v3 (AGPL-3.0). "
             "You may copy it, change it and give it to others. Anyone you give it to must be able to get the "
             f"source code.<br><br>Source code: <a href=\"{Path(src).as_uri()}\">{src}</a>")

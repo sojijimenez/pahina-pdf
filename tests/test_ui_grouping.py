@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton, QTo
 
 from pdfcore.convert import Cancelled, to_images
 from pdfcore.marks import add_box, add_shape, set_text_style, text_style
-from ui.app import BRAND, DISCLAIMER, MainWindow, glyph_icon
+from ui.app import BRAND, MainWindow, glyph_icon
 from uihelpers import click, shown
 
 NAMES = ["Home", "Mark up and sign", "Pages", "Convert", "Redact"]
@@ -102,7 +102,7 @@ def test_start_screen(qapp, text_pdf, monkeypatch):
     assert w.start.isVisible() and not w.tabs.isVisible() and not w.mark_bar.isVisible()
     assert [b.text() for b in w.start.findChildren(QPushButton)] == ["Open a PDF…", "Combine files…", "Pictures to PDF…"]
     texts = w.start.texts()
-    assert BRAND in texts and DISCLAIMER in texts and w.windowTitle() == BRAND
+    assert BRAND in texts and w.windowTitle() == BRAND
     called = []
     monkeypatch.setattr(MainWindow, "combine", lambda self, paths=(): called.append(paths))
     w.start.findChildren(QPushButton)[1].click()
@@ -122,7 +122,7 @@ def test_about_says_who_and_what(qapp, monkeypatch):
     seen = []
     monkeypatch.setattr(QMessageBox, "exec", lambda box: seen.append(box.text()) or 0)
     MainWindow().about()
-    assert BRAND in seen[0] and DISCLAIMER in seen[0] and "helper" not in seen[0].lower()
+    assert BRAND in seen[0] and "helper" not in seen[0].lower()
 
 
 def test_no_file_greys_out(qapp):
