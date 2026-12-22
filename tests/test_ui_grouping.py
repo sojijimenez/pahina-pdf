@@ -51,7 +51,7 @@ def menus(w):
 def test_five_menus_and_tabs(qapp):
     w = MainWindow()
     assert list(menus(w)) == NAMES
-    assert [w.ribbon.tabText(i) for i in range(w.ribbon.count())] == NAMES
+    assert [w.ribbon.tabText(i).replace("&", "") for i in range(w.ribbon.count())] == NAMES
 
 
 def test_every_command_has_exactly_one_home(qapp):

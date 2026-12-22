@@ -49,7 +49,7 @@ from ui.tools import (
 APP = "Pahina PDF"
 BRAND = f"{APP} by sojicreates"
 DISCLAIMER = "A personal project, not an official tool of COA."
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 RECENT_MAX = 15
 START_RECENT = 6
 PASSWORD_TRIES = 3
@@ -403,7 +403,8 @@ class MainWindow(QMainWindow):
         return run
 
     def _build_menus_and_toolbar(self):
-        """Five groups, the same names in the menu bar and on the tabs under it; what is about the view is on the bottom bar."""
+        """Five groups, shown once, as the ribbon tabs; what is about the view is on the bottom bar.
+        The menu bar is hidden: it only keeps the commands of each group in one list."""
         mb = self.menuBar()
         self.menu_home, self.menu_markup, self.menu_pages, self.menu_convert, self.menu_redact = (
             mb.addMenu(name) for name in ("&Home", "&Mark up and sign", "&Pages", "&Convert", "&Redact"))
@@ -574,6 +575,10 @@ class MainWindow(QMainWindow):
         self.ribbon.setDocumentMode(True)
         home = [self.act_open, self.act_save, self.act_print, None, self.act_undo, self.act_redo, None, self.tool_actions["select"],
                 self.tool_actions["hand"], None, self.act_find, self.act_find_folder]
+        more = QMenu(self)  # the Home commands without a button of their own
+        more.addActions([a for a in self.menu_home.actions() if a.isSeparator() or a not in home])
+        home += [None, self._menu_button("More", "More: recent files, save as, locked copy, close, help, exit", "\uE712", more)]
+        home[-1].setCheckable(False)
         for menu in (self.menu_home, self.menu_markup, self.menu_pages, self.menu_convert, self.menu_redact):
             page = QToolBar()
             page.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
@@ -584,13 +589,22 @@ class MainWindow(QMainWindow):
                 page.addAction(a)
                 if a.menu() is not None:
                     page.widgetForAction(a).setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-            self.ribbon.addTab(page, menu.title().replace("&", ""))
+            self.ribbon.addTab(page, menu.title())  # the & gives Alt+letter
         holder = QToolBar("Ribbon")
         holder.setObjectName("ribbonHolder")
         holder.setMovable(False)
         holder.toggleViewAction().setEnabled(False)  # right-click must not be able to hide the commands
         holder.addWidget(self.ribbon)
         self.addToolBar(holder)
+        self.menuBar().hide()
+        # a hidden menu bar and a tab that is not in front fire no shortcuts: the window holds them itself
+        todo = [a for m in self.menuBar().actions() for a in m.menu().actions()]
+        while todo:
+            a = todo.pop()
+            if a.menu() is not None:
+                todo += a.menu().actions()
+            elif not a.shortcut().isEmpty():
+                self.addAction(a)
 
     def _build_bottom_bar(self):
         """Page, zoom and view: always there, once."""
