@@ -6,7 +6,7 @@ from PySide6.QtGui import QTextCursor
 from pdfcore.edits import mark_redaction
 from pdfcore.marks import (
     _plain, is_typewriter, layout_of,
-    add_box, add_callout, add_check, add_cross, add_date, add_shape, add_stamp, add_text, delete_mark,
+    add_box, add_callout, add_date, add_markup, add_pen, add_shape, add_stamp, add_text, add_tick, delete_mark, is_markup, is_signature, tick_of,
     click_origin, edit_frame, mark_at, mark_box, move_mark, set_mark_style, set_mark_text, set_text_style, text_style, to_displayed,
 )
 from pdfcore.search import is_scan
@@ -15,7 +15,8 @@ from ui.textselect import TextSelectTool
 
 MIN_DRAG = 3  # points: a shorter drag is a click
 SCAN_HINT = "This page is a scan, so it has no text to select. Click Tools, then OCR (make searchable), then try again."
-CHECK_SIZE = 20
+SCAN_LINE_HINT = ("This page is a scan, so there is no text to mark this way. Use Highlight to box it, "
+                  "or click Tools, then OCR (make searchable).")
 HANDLES = ("tl", "t", "tr", "r", "br", "b", "bl", "l")
 MIN_SIZE = 6
 
@@ -67,6 +68,116 @@ class HandTool(Tool):
     cursor = Qt.CursorShape.OpenHandCursor
 
 
+class _StaysOn(Tool):
+    """Stays on for the next mark until Esc."""
+    returns_to_select = False
+
+    def key(self, event) -> bool:
+        if event.key() != Qt.Key.Key_Escape:
+            return False
+        self.view.set_tool(self.tab.select_tool)
+        self.tab.toolChanged.emit()
+        return True
+
+
+class MarkupTool(_StaysOn):
+    """Drag over text to highlight, underline or strike it out. On a scan, highlight is a dragged box."""
+    cursor = Qt.CursorShape.IBeamCursor
+
+    def __init__(self, tab, kind):
+        super().__init__(tab)
+        self.kind = kind
+        self.words = TextSelectTool(tab)
+        self.start = None  # (page, point)
+        self.scan = False
+
+    @property
+    def crosses_pages(self) -> bool:
+        return not self.scan
+
+    def press(self, page, pt):
+        self.start = (page, pymupdf.Point(pt))
+        self.scan = is_scan(self.tab.pdf.doc[page])
+        if not self.scan:
+            self.words.press(page, pt)
+
+    def move(self, page, pt):
+        if self.start is None:
+            return
+        if not self.scan:
+            self.words.move(page, pt)
+        elif self.kind == "highlight":
+            self.view.set_preview((page, "rect", self.start[1], pymupdf.Point(pt)))
+
+    def release(self, page, pt):
+        if self.start is None:
+            return
+        (first_page, a), self.start = self.start, None
+        b = pymupdf.Point(pt)
+        self.view.set_preview(None)
+        if page == first_page and a.distance_to(b) < MIN_DRAG:  # a click
+            self.words.clear()
+            return
+        if self.scan:
+            if self.kind != "highlight":
+                self.tab.window().statusBar().showMessage(SCAN_LINE_HINT, 8000)
+                return
+            marks = {page: [_rect(a, b)]}
+        else:
+            self.words.release(page, pt)
+            marks = {}
+            for n, words in self.words._chosen().items():
+                lines = {}
+                for r, _, line in words:
+                    lines[line] = lines[line] | r if line in lines else pymupdf.Rect(r)
+                marks[n] = list(lines.values())
+            self.words.clear()
+        if not marks:
+            return
+        s = self.style()
+        self.tab.pdf.checkpoint()
+        for n, rects in marks.items():
+            add_markup(self.tab.pdf.doc[n], self.kind, rects, s.color_for(self.kind), s.see.get(self.kind, 0))
+        self.tab.refresh(sorted(marks))
+
+    def cancel(self):
+        self.start = None
+        self.words.clear()
+        super().cancel()
+
+
+class PenTool(_StaysOn):
+    """A free pen: the line follows the mouse."""
+    kind = "pen"
+
+    def __init__(self, tab):
+        super().__init__(tab)
+        self.page, self.points = None, []
+
+    def press(self, page, pt):
+        self.page, self.points = page, [pymupdf.Point(pt)]
+
+    def move(self, page, pt):
+        if self.points:
+            self.points.append(pymupdf.Point(pt))
+            self.view.set_preview((self.page, "path", self.points, None))
+
+    def release(self, page, pt):
+        points, self.points = self.points, []
+        self.view.set_preview(None)
+        if not points:
+            return
+        points.append(pymupdf.Point(pt))
+        if max(points[0].distance_to(p) for p in points) < MIN_DRAG:
+            return
+        s = self.style()
+        self.commit(self.page, lambda p: add_pen(p, points, s.color_for("pen"), s.width, s.see.get("pen", 0)))
+
+    def cancel(self):
+        self.points = []
+        super().cancel()
+
+
 class _DragTool(Tool):
     """Press, drag, release: a rubber band shows while dragging."""
     preview_kind = "rect"
@@ -102,7 +213,7 @@ def _rect(a, b) -> pymupdf.Rect:
 
 def _look_args(look: dict) -> dict:
     """The style of a text being committed, as the keyword arguments the add_* functions take (the size, colour and line come separately)."""
-    return {k: look[k] for k in ("font", "fill", "align", "bold", "italic", "underline")}
+    return {k: look[k] for k in ("font", "fill", "align", "bold", "italic", "underline", "border_color")}
 
 
 def is_typing(event) -> bool:
@@ -128,7 +239,7 @@ class TypewriterTool(Tool):
         s, color = self.style(), self.style().color_for("text")
         pt = click_origin(pt, s.fontsize, s.font, s.bold, s.italic)  # the click is the middle of the first line
         box = pymupdf.Rect(pt[0], pt[1], pt[0] + 160, pt[1] + s.fontsize * 1.6)
-        st = dict(font=s.font, fill=s.fill, align=s.align, bold=s.bold, italic=s.italic, underline=s.underline, width=0)  # the bar and Ctrl+B/I/U change it
+        st = dict(font=s.font, fill=s.fill, align=s.align, bold=s.bold, italic=s.italic, underline=s.underline, width=0, border_color=None)  # the bar and Ctrl+B/I/U change it
         self.view.edit_text(page, box, "", s.fontsize, color,
                             lambda text, look: text.strip() and self.commit(page, lambda p: add_text(p, pt, text, look["fontsize"], look["color"], 0,
                                                                                                   **_look_args(look))),
@@ -143,8 +254,8 @@ class BoxTool(_DragTool):
         r = _rect(a, b)
         if r.width < MIN_DRAG and r.height < MIN_DRAG:
             r = pymupdf.Rect(a.x, a.y, a.x + 160, a.y + 50)  # a click makes a default-sized box
-        s, color = self.style(), self.style().color_for("shape")
-        st = dict(font=s.font, fill=s.fill, align=s.align, bold=s.bold, italic=s.italic, underline=s.underline, width=s.width)
+        s, color = self.style(), self.style().color_for("box")
+        st = dict(font=s.font, fill=s.fill, align=s.align, bold=s.bold, italic=s.italic, underline=s.underline, width=s.width, border_color=s.border_color)
         self.view.edit_text(page, r, "", s.fontsize, color,
                             lambda text, look: text.strip() and self.commit(page, lambda p: add_box(p, r, text, look["fontsize"], look["color"], look["width"],
                                                                                                   **_look_args(look))),
@@ -174,8 +285,8 @@ class CalloutTool(_DragTool):
         self.view.set_preview(None)
         if page != box_page:
             return
-        s, color = self.style(), self.style().color_for("shape")
-        st = dict(font=s.font, fill=s.fill, align=s.align, bold=s.bold, italic=s.italic, underline=s.underline, width=s.width)
+        s, color = self.style(), self.style().color_for("box")
+        st = dict(font=s.font, fill=s.fill, align=s.align, bold=s.bold, italic=s.italic, underline=s.underline, width=s.width, border_color=s.border_color)
         self.view.edit_text(page, box, "", s.fontsize, color,
                             lambda text, look: text.strip() and self.commit(page, lambda p: add_callout(p, box, text, anchor, look["fontsize"], look["color"],
                                                                                                        look["width"], **_look_args(look))),
@@ -209,7 +320,7 @@ class ShapeTool(_DragTool):
         if a.distance_to(b) < MIN_DRAG:
             return
         s = self.style()
-        self.commit(page, lambda p: add_shape(p, self.shape, a, b, s.color_for("shape"), s.width))
+        self.commit(page, lambda p: add_shape(p, self.shape, a, b, s.color_for("shape"), s.width, s.shape_fill, s.see.get("shape", 0)))
 
 
 class StampTool(Tool):
@@ -241,11 +352,26 @@ class StampTool(Tool):
             return
         end = pymupdf.Point(pt)
         r = self.default_rect(start) if start.distance_to(end) < MIN_DRAG * 2 else _rect(start, end)
-        self.commit(page, lambda p: add_stamp(p, r, self.stamp))
+        self.commit(page, lambda p: self.add(p, r))
+
+    def add(self, page, rect):
+        return add_stamp(page, rect, self.stamp)
 
     def cancel(self):
         self.start = None
         super().cancel()
+
+
+def _resized(r, mode, dx, dy) -> pymupdf.Rect:
+    """`r` resized from a handle without changing its shape; the opposite corner (or the middle of the opposite edge) stays."""
+    grow_x = (r.width - dx if "l" in mode else r.width + dx) / r.width if "l" in mode or "r" in mode else None
+    grow_y = (r.height - dy if "t" in mode else r.height + dy) / r.height if "t" in mode or "b" in mode else None
+    scale = max(g for g in (grow_x, grow_y) if g is not None)
+    scale = max(scale, MIN_SIZE / min(r.width, r.height))
+    w, h = r.width * scale, r.height * scale
+    x0 = r.x1 - w if "l" in mode else r.x0 if "r" in mode else (r.x0 + r.x1 - w) / 2
+    y0 = r.y1 - h if "t" in mode else r.y0 if "b" in mode else (r.y0 + r.y1 - h) / 2
+    return pymupdf.Rect(x0, y0, x0 + w, y0 + h)
 
 
 class _ClickTool(Tool):
@@ -256,20 +382,20 @@ class _ClickTool(Tool):
         raise NotImplementedError
 
 
-class CheckTool(_ClickTool):
+class CheckTool(_StaysOn, _ClickTool):
+    """Tick marks: each click places one."""
     kind = "check"
+    symbol = "✓"
 
     def place(self, page, pt):
-        r = pymupdf.Rect(pt.x - CHECK_SIZE / 2, pt.y - CHECK_SIZE / 2, pt.x + CHECK_SIZE / 2, pt.y + CHECK_SIZE / 2)
-        self.commit(page, lambda p: add_check(p, r))
+        s, bar = self.style(), self.tab.mark_bar
+        meaning = bar.meaning_for(self.symbol) if bar else ""
+        self.commit(page, lambda p: add_tick(p, pt, self.symbol, s.color_for("tick"), s.tick_size, meaning))
 
 
 class CrossTool(CheckTool):
     kind = "cross"
-
-    def place(self, page, pt):
-        r = pymupdf.Rect(pt.x - CHECK_SIZE / 2, pt.y - CHECK_SIZE / 2, pt.x + CHECK_SIZE / 2, pt.y + CHECK_SIZE / 2)
-        self.commit(page, lambda p: add_cross(p, r))
+    symbol = "✗"
 
 
 class DateTool(_ClickTool):
@@ -320,6 +446,7 @@ class SelectTool(Tool):
         self._dragging_text = False
         self._words = {}  # page -> word rects, for the I-beam cursor; dropped when the document changes
         self._drag = None  # (mode, start point, original rect)
+        self._keep_shape = False  # the mark being dragged is a signature: resizing must not squash it
         self._keep = None  # PyMuPDF frees an annotation's page when the page object goes: always hold it while using the annotation
         tab.changed.connect(self._draw)
         tab.changed.connect(self._words.clear)
@@ -365,15 +492,20 @@ class SelectTool(Tool):
         self.tab.selectionChanged.emit()
 
     def selected_style(self) -> dict | None:
-        """What the mark bar shows for the selected mark: its text style, or colour and width for a shape. None if nothing is selected."""
+        """What the mark bar shows for the selected mark: its text style, or colours and width for the rest. None if nothing is selected."""
         a = self._annot()
         if a is None:
             return None
         style = text_style(a)
         if style is not None:
             return style
-        stroke = a.colors["stroke"]
-        return dict(color=tuple(stroke) if stroke else (1.0, 0.0, 0.0), width=a.border["width"])
+        kind = a.type[1]
+        context = {"Highlight": "highlight", "Underline": "underline", "Squiggly": "underline", "StrikeOut": "strikeout",
+                   "Ink": "tick" if tick_of(a) else "pen", "Line": "line", "Stamp": "stamp"}.get(kind, "shape")
+        stroke, fill = a.colors["stroke"], a.colors["fill"]
+        opacity = a.opacity if 0 <= a.opacity <= 1 else 1
+        return dict(context=context, color=tuple(stroke) if stroke else None, fill=tuple(fill) if fill else None,
+                    width=max(a.border.get("width", 0), 0), see_through=round((1 - opacity) * 100))
 
     def selected(self):
         return self._annot()
@@ -399,24 +531,30 @@ class SelectTool(Tool):
         pt = pymupdf.Point(pt)
         self._text_start, self._dragging_text = None, False
         rect = self._rect()
-        if rect is not None and page == self.page:
+        if rect is not None and page == self.page and not is_markup(self._annot()):
             handle = self._handle_at(rect, pt)
             if handle:
-                self._drag = (handle, pt, rect)
+                self._drag, self._keep_shape = (handle, pt, rect), is_signature(self._annot())
                 return
         hit = mark_at(self._pg(page), pt)
         if hit is None:
             self.deselect()
             self._text_start = (page, pt)  # a click clears the text selection, a drag makes a new one
             return
+        markup = is_markup(hit)
         self.select(page, hit)
-        self._drag = ("move", pt, self._rect())
+        if markup:  # it belongs to the words under it: not moved, and a drag from it selects them
+            self._text_start = (page, pt)
+        else:
+            self._drag = ("move", pt, self._rect())
 
     def _new_rect(self, pt) -> pymupdf.Rect:
         mode, start, r = self._drag
         dx, dy = pt.x - start.x, pt.y - start.y
         if mode == "move":
             return r + (dx, dy, dx, dy)
+        if self._keep_shape:
+            return _resized(r, mode, dx, dy)
         x0, y0, x1, y1 = r
         if "l" in mode:
             x0 = min(x0 + dx, x1 - MIN_SIZE)
@@ -432,6 +570,8 @@ class SelectTool(Tool):
         if self._text_start is not None:
             start_page, start = self._text_start
             if not self._dragging_text and (page != start_page or pymupdf.Point(pt).distance_to(start) >= MIN_DRAG):
+                if self.xref is not None:  # the drag started on a highlight
+                    self.deselect()
                 self.text.press(start_page, start)
                 self._dragging_text = True
             if self._dragging_text:
@@ -480,14 +620,14 @@ class SelectTool(Tool):
             self.select(page, hit)
         if self.tab.mark_bar is not None:
             self.tab.mark_bar.show_style(st)  # the bar shows this text, and what is changed there is for it (not for new texts)
-        edit = dict(font=st["font"], fill=st["fill"], align=st["align"], width=st["width"], baseline=base, pitch=pitch,
+        edit = dict(font=st["font"], fill=st["fill"], align=st["align"], width=st["width"], border_color=st["border_color"], baseline=base, pitch=pitch,
                     **{k: st[k] for k in ("bold", "italic", "underline")})  # the bar and Ctrl+B/I/U change it while typing
 
         def done():
             self.tab.selectionChanged.emit()  # the bar goes back to showing the selection, or what new texts will get
 
         def commit(text, look):
-            changed = {k: look[k] for k in ("font", "fontsize", "color", "fill", "align", "width", "bold", "italic", "underline") if look[k] != st[k]}
+            changed = {k: look[k] for k in ("font", "fontsize", "color", "fill", "align", "width", "border_color", "bold", "italic", "underline") if look[k] != st[k]}
             if text.strip() and (text != old or changed):
                 self._set_text(page, xref, text, changed)
             done()
@@ -538,11 +678,12 @@ class SelectTool(Tool):
         """The cursor for a press at this point: size arrows on a handle, move arrows on a mark, I-beam on text."""
         pt = pymupdf.Point(pt)
         rect = self._rect()
-        if rect is not None and page == self.page:
+        if rect is not None and page == self.page and not is_markup(self._annot()):
             handle = self._handle_at(rect, pt)
             if handle:
                 return self.SIZE_CURSORS[handle]
-        if mark_at(self._pg(page), pt) is not None:
+        hit = mark_at(self._pg(page), pt)
+        if hit is not None and not is_markup(hit):
             return Qt.CursorShape.SizeAllCursor
         if page not in self._words:
             self._words[page] = [w[0] for w in self.text._read(self.tab.pdf.doc[page])]

@@ -3,10 +3,13 @@
 import datetime
 import functools
 import html
+import math
 import os
 import re
 import tempfile
 
+import cv2
+import numpy as np
 import pymupdf
 
 from pdfcore import textfont
@@ -26,7 +29,11 @@ ALIGNS = ["left", "center", "right"]  # the /Q values 0, 1, 2
 _METRICS = {name: pymupdf.Font(code) for name, code in FONTS.items()}  # for the fallback when a font file is missing
 KEEP = object()  # "leave this value as it is" (None already means "no fill")
 HIT = 4  # a mark is hit up to this many points outside its box, so small texts are easy to click
-_OURS = {"FreeText", "Square", "Circle", "Line", "Stamp", "Ink", "Redact"}  # Redact: so a wrong mark can be selected and removed
+MARKUPS = {"highlight": "Highlight", "underline": "Underline", "strikeout": "StrikeOut"}
+_MARKUP_TYPES = {*MARKUPS.values(), "Squiggly"}  # highlights made by other programs can be selected and deleted too
+_CLOSED = {"Square", "Circle"}  # the shapes that can be filled, and can do without a line
+RED, MIN_WIDTH = (1, 0, 0), 0.5
+_OURS = {*_MARKUP_TYPES, "FreeText", "Square", "Circle", "Line", "Stamp", "Ink", "Redact"}  # Redact: so a wrong mark can be selected and removed
 
 
 def _plain(text: str) -> str:
@@ -246,6 +253,19 @@ def _keep_on_page(page, rect) -> pymupdf.Rect:
     return rect + (dx, dy, dx, dy)
 
 
+_BORDER = "PahinaBorder"  # a text mark's line colour when it is not the text's own
+
+
+def _border_color(annot):
+    value = annot.parent.parent.xref_get_key(annot.xref, _BORDER)[1]
+    return tuple(float(v) for v in value.strip("[]").split()) if value.startswith("[") else None
+
+
+def _set_border_color(annot, color):
+    value = "null" if color is None else "[" + " ".join(f"{v:g}" for v in color) + "]"
+    annot.parent.parent.xref_set_key(annot.xref, _BORDER, value)
+
+
 def _finish(page, annot):
     """MuPDF has just (re)built a text mark's appearance: the app draws it instead, from the Windows font file. A mark whose font file
     is missing keeps MuPDF's drawing."""
@@ -270,17 +290,20 @@ def _finish(page, annot):
     o, u, v = to_pdf(own.x0, own.y0), to_pdf(own.x0 + 1, own.y0), to_pdf(own.x0, own.y0 + 1)
     frame = (u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y, o.x, o.y)
     textfont.redraw(page, annot, _plain(annot.info["content"]), style["fontsize"], style["color"], style["fill"], style["align"], style["width"],
-                    frame, (own.width, own.height), callout, style["font"], style["bold"], style["italic"], style["underline"], *_stored_layout(annot))
+                    frame, (own.width, own.height), callout, style["font"], style["bold"], style["italic"], style["underline"], *_stored_layout(annot),
+                    border_color=style["border_color"])
 
 
 def _freetext(page, rect, text, fontsize, color, width, font="Arial", fill=None, align=0, bold=False, italic=False, underline=False,
-              typewriter=False, **kw):
+              typewriter=False, border_color=None, **kw):
     font = textfont.canonical(font)
     a = page.add_freetext_annot(to_unrotated(page, rect), text, fontsize=fontsize, text_color=color, fontname=FONTS[font],
                                 fill_color=fill, align=align, border_width=width, rotate=page.rotation, **kw)
     if "callout" not in kw:
         page.parent.xref_set_key(a.xref, "CL", "null")  # MuPDF adds a stray callout line to plain boxes
     textfont.set_flags(a, bold, italic, underline)
+    if border_color is not None:
+        _set_border_color(a, border_color)
     if typewriter:
         page.parent.xref_set_key(a.xref, "IT", TYPEWRITER)
     _grow_to_fit(page, a)  # a box dragged too small for what was typed
@@ -297,29 +320,47 @@ def click_origin(click, fontsize, font="Arial", bold=False, italic=False, border
     return pymupdf.Point(click[0] - pad - 0.05 * fontsize, click[1] - (pad + 0.95 * fontsize - cap * fontsize / 2))
 
 
-def add_text(page, pt, text, fontsize=12, color=(0, 0, 0), width=0, font="Arial", fill=None, align=0, bold=False, italic=False, underline=False):
+def add_text(page, pt, text, fontsize=12, color=(0, 0, 0), width=0, font="Arial", fill=None, align=0, bold=False, italic=False, underline=False, border_color=None):
     w, h = _fit(text, fontsize, font, bold, italic, width)
     return _freetext(page, (pt[0], pt[1], pt[0] + w, pt[1] + h), text, fontsize, color, width, font, fill, align, bold, italic, underline,
-                     typewriter=True)
+                     typewriter=True, border_color=border_color)
 
 
-def add_box(page, rect, text, fontsize=12, color=(0, 0, 0), width=1, font="Arial", fill=None, align=0, bold=False, italic=False, underline=False):
+def add_box(page, rect, text, fontsize=12, color=(0, 0, 0), width=1, font="Arial", fill=None, align=0, bold=False, italic=False, underline=False, border_color=None):
     # shortcut: the border is drawn in the text colour, one colour for both
-    return _freetext(page, rect, text, fontsize, color, width, font, fill, align, bold, italic, underline)
+    return _freetext(page, rect, text, fontsize, color, width, font, fill, align, bold, italic, underline, border_color=border_color)
 
 
 def add_callout(page, rect, text, anchor, fontsize=12, color=(0, 0, 0), width=1, font="Arial", fill=None, align=0, bold=False, italic=False,
-                underline=False):
+                underline=False, border_color=None):
     r = pymupdf.Rect(rect)
     sides = [pymupdf.Point(r.x0, r.y0 + r.height / 2), pymupdf.Point(r.x1, r.y0 + r.height / 2),
              pymupdf.Point(r.x0 + r.width / 2, r.y0), pymupdf.Point(r.x0 + r.width / 2, r.y1)]
     start = min(sides, key=lambda s: s.distance_to(anchor))
     return _freetext(page, rect, text, fontsize, color, width, font, fill, align, bold, italic, underline,
                      callout=(to_unrotated(page, anchor), to_unrotated(page, start)),
-                     line_end=pymupdf.PDF_ANNOT_LE_OPEN_ARROW)
+                     line_end=pymupdf.PDF_ANNOT_LE_OPEN_ARROW, border_color=border_color)
 
 
-def add_shape(page, kind, a, b, color=(1, 0, 0), width=1.5):
+def _opacity(see_through) -> float:
+    return 1 - min(max(see_through, 0), 90) / 100
+
+
+def _paint(annot, color, fill, width):
+    """Line colour, fill and width of a shape. Only a closed shape can be filled or lose its line, and never both: it would be invisible."""
+    closed = annot.type[1] in _CLOSED
+    fill = fill if closed else None
+    if not color and not fill:
+        color = RED
+    if color and not fill:
+        width = max(width, MIN_WIDTH)
+    annot.set_colors(stroke=list(color) if color else [])
+    if closed:
+        annot.set_colors(fill=list(fill) if fill else [])
+    annot.set_border(width=width if color else 0)
+
+
+def add_shape(page, kind, a, b, color=(1, 0, 0), width=1.5, fill=None, see_through=0):
     pa, pb = to_unrotated(page, a), to_unrotated(page, b)
     r = pymupdf.Rect(pa, pb).normalize()
     if kind in ("line", "arrow"):
@@ -330,47 +371,205 @@ def add_shape(page, kind, a, b, color=(1, 0, 0), width=1.5):
         s = page.add_circle_annot(r)
     else:
         s = page.add_rect_annot(r)
-    s.set_colors(stroke=color)
-    s.set_border(width=width, clouds=2 if kind == "cloud" else -1)
+    _paint(s, color, fill, width)
+    if kind == "cloud":
+        s.set_border(clouds=2)
+    if see_through:
+        s.set_opacity(_opacity(see_through))
     s.update()
     return s
 
 
+def add_markup(page, kind, rects, color, see_through=0):
+    """Highlight, underline or strikeout over displayed rects (one per line of text, or one box on a scan)."""
+    # shortcut: the line is put at the bottom of the rect as displayed; text that reads sideways on screen gets it along that edge
+    quads = [pymupdf.Rect(r).quad * page.derotation_matrix for r in rects]
+    a = getattr(page, f"add_{kind}_annot")(quads=quads)
+    a.set_colors(stroke=color)
+    if see_through:
+        a.set_opacity(_opacity(see_through))
+    a.update()
+    return a
+
+
+def add_pen(page, points, color=RED, width=1.5, see_through=0):
+    a = page.add_ink_annot([[tuple(to_unrotated(page, p)) for p in points]])
+    a.set_colors(stroke=color)
+    a.set_border(width=max(width, MIN_WIDTH))
+    if see_through:
+        a.set_opacity(_opacity(see_through))
+    a.update()
+    return a
+
+
 def add_stamp(page, rect, stamp):
-    if not page.rotation:
+    """A built-in stamp (its index) or a picture (its path) in a displayed rect. A picture is kept at its own
+    resolution, also on a turned page; it keeps its shape inside the rect."""
+    turn = page.rotation
+    if not turn:
         return page.add_stamp_annot(rect, stamp=stamp)
-    # A stamp cannot be turned on screen, so draw it upright on a scratch page, turn that picture the
-    # opposite way, and stamp the picture: the page's /Rotate then brings it upright.
-    scratch = pymupdf.open()
-    sp = scratch.new_page(width=pymupdf.Rect(rect).width, height=pymupdf.Rect(rect).height)
-    sp.add_stamp_annot(sp.rect, stamp=stamp)
-    pix = sp.get_pixmap(matrix=pymupdf.Matrix(-page.rotation), alpha=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "stamp.png")
-        pix.save(path)
-        return page.add_stamp_annot(to_unrotated(page, rect), stamp=path)
+    # A stamp cannot be turned on screen, so stamp a picture turned the opposite way: the page's /Rotate then brings it upright.
+    if isinstance(stamp, str):
+        img = cv2.imdecode(np.fromfile(stamp, np.uint8), cv2.IMREAD_UNCHANGED)
+        if img is None:  # a kind of picture OpenCV cannot read: let MuPDF draw it
+            pix = pymupdf.Pixmap(stamp)
+            img = cv2.imdecode(np.frombuffer(pix.tobytes("png"), np.uint8), cv2.IMREAD_UNCHANGED)
+    else:  # a built-in stamp: draw it upright and large on a scratch page first
+        scratch = pymupdf.open()
+        sp = scratch.new_page(width=pymupdf.Rect(rect).width, height=pymupdf.Rect(rect).height)
+        sp.add_stamp_annot(sp.rect, stamp=stamp)
+        pix = sp.get_pixmap(matrix=pymupdf.Matrix(4, 4), alpha=True)
+        img = cv2.imdecode(np.frombuffer(pix.tobytes("png"), np.uint8), cv2.IMREAD_UNCHANGED)
+    turned = cv2.imencode(".png", np.ascontiguousarray(np.rot90(img, turn // 90)))[1].tobytes()
+    return page.add_stamp_annot(to_unrotated(page, rect), stamp=turned)
 
 
-def _ink(page, rect, strokes, width=2):
+_SIGNATURE = "PahinaSignature"
+
+
+def add_signature(page, rect, picture: str):
+    """A saved signature as a picture stamp, remembered as a signature so that resizing keeps its shape."""
+    a = add_stamp(page, rect, picture)
+    page.parent.xref_set_key(a.xref, _SIGNATURE, "true")
+    return a
+
+
+def is_signature(annot) -> bool:
+    return annot.parent.parent.xref_get_key(annot.xref, _SIGNATURE)[1] == "true"
+
+
+def _ink(page, rect, strokes, width=2, color=(0, 0, 0)):
     r = pymupdf.Rect(rect)
     pts = [[tuple(to_unrotated(page, (r.x0 + fx * r.width, r.y0 + fy * r.height))) for fx, fy in s] for s in strokes]
     a = page.add_ink_annot(pts)
-    a.set_colors(stroke=(0, 0, 0))
+    a.set_colors(stroke=color)
     a.set_border(width=width)
     a.update()
     return a
 
 
+# The drawn tick marks, as strokes in a unit square. Any other symbol is typed as letters.
+_CHECK = [[(.15, .55), (.4, .85)], [(.4, .85), (.85, .15)]]
+_CROSS = [[(.15, .15), (.85, .85)], [(.85, .15), (.15, .85)]]
+
+
+def _triangle():
+    outline = [(.5, .1), (.92, .88), (.08, .88), (.5, .1)]
+    fill = [[(.5 - .42 * t, .1 + .78 * t), (.5 + .42 * t, .1 + .78 * t)] for t in (i / 16 for i in range(1, 16))]
+    return [outline, *fill]
+
+
+TICK_STROKES = {
+    "✓": _CHECK,
+    "✓✓": [[((x + dx) / 1.6, y) for x, y in s] for dx in (0, .6) for s in _CHECK],
+    "✗": _CROSS,
+    "○": [[(.5 + .38 * math.cos(i * math.pi / 16), .5 + .38 * math.sin(i * math.pi / 16)) for i in range(33)]],
+    "▲": _triangle(),
+}
+TICK_SIZE = 20
+
+
+def _tick_width(symbol, size) -> float:
+    return size * (1.6 if symbol == "✓✓" else 1)
+
+
 def add_check(page, rect):
-    return _ink(page, rect, [[(.15, .55), (.4, .85)], [(.4, .85), (.85, .15)]])
+    return _ink(page, rect, _CHECK)
 
 
 def add_cross(page, rect):
-    return _ink(page, rect, [[(.15, .15), (.85, .85)], [(.85, .15), (.15, .85)]])
+    return _ink(page, rect, _CROSS)
+
+
+def add_tick(page, center, symbol, color=(0, 0, 0), size=TICK_SIZE, meaning=""):
+    """A tick mark centred on a displayed point. It remembers which tick it is, so a legend can list it."""
+    x, y = center
+    if symbol in TICK_STROKES:
+        w = _tick_width(symbol, size)
+        width = size / (20 if symbol == "▲" else 10)
+        a = _ink(page, (x - w / 2, y - size / 2, x + w / 2, y + size / 2), TICK_STROKES[symbol], width, color)
+    else:
+        w, h = needed_size(symbol, size * 0.8, "Arial", 0, bold=True)
+        a = add_text(page, (x - w / 2, y - h / 2), symbol, size * 0.8, color, font="Arial", bold=True)
+    doc = page.parent
+    doc.xref_set_key(a.xref, "PahinaTick", _pdf_string(symbol))
+    doc.xref_set_key(a.xref, "PahinaMeaning", _pdf_string(meaning))
+    return a
+
+
+def tick_of(annot):
+    """(symbol, meaning) of a tick mark, or None."""
+    doc = annot.parent.parent
+    kind, symbol = doc.xref_get_key(annot.xref, "PahinaTick")
+    if kind != "string":
+        return None
+    kind, meaning = doc.xref_get_key(annot.xref, "PahinaMeaning")
+    return symbol, meaning if kind == "string" else ""
+
+
+def ticks_used(doc) -> list:
+    """[(symbol, colour, meaning)] of the ticks in the file, each once, in the order they first appear."""
+    found = {}
+    for page in doc:
+        for a in page.annots():
+            tick = tick_of(a)
+            if tick is None:
+                continue
+            symbol, meaning = tick
+            if a.type[1] == "FreeText":
+                color = tuple(text_style(a)["color"])
+            else:
+                color = tuple(a.colors["stroke"])
+            old = found.get(symbol)
+            found[symbol] = (old[0] if old else color, (old and old[1]) or meaning)
+    return [(s, c, m) for s, (c, m) in found.items()]
+
+
+def add_legend(doc, page_no, top_left, entries):
+    """Put a legend of `entries` (from ticks_used) on a page, in place of any legend the file already has. It is a picture in a
+    stamp, so it can be moved, resized and deleted like any stamp."""
+    for page in doc:
+        for xref in [a.xref for a in page.annots() if doc.xref_get_key(a.xref, "PahinaLegend")[0] != "null"]:
+            page.delete_annot(page.load_annot(xref))
+    font = textfont.path("Arial")
+    metrics, size, row = textfont.metrics(font), 10, 18
+    text_width = max([textfont.line_width(metrics, m or symbol, size) for symbol, _, m in entries] + [60])
+    w, h = 48 + text_width + 10, row * (len(entries) + 1) + 8
+    scratch = pymupdf.open()
+    sp = scratch.new_page(width=w, height=h)
+    sp.draw_rect(sp.rect + (.5, .5, -.5, -.5), color=(0, 0, 0), fill=(1, 1, 1), width=1)
+    sp.insert_text((8, 16), "Legend", fontsize=size + 1, fontname="ar", fontfile=font)
+    for i, (symbol, color, meaning) in enumerate(entries):
+        top = row * (i + 1) + 6
+        if symbol in TICK_STROKES:
+            tw = _tick_width(symbol, 13)
+            for stroke in TICK_STROKES[symbol]:
+                sp.draw_polyline([(10 + fx * tw, top + fy * 13) for fx, fy in stroke], color=color, width=.6 if symbol == "▲" else 1.3)
+        else:
+            sp.insert_text((10, top + 11), symbol, fontsize=size, fontname="ar", fontfile=font, color=color)
+        sp.insert_text((48, top + 11), meaning, fontsize=size, fontname="ar", fontfile=font)
+    page = doc[page_no]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "legend.png")
+        sp.get_pixmap(matrix=pymupdf.Matrix(4, 4), alpha=False).save(path)
+        a = add_stamp(page, pymupdf.Rect(top_left[0], top_left[1], top_left[0] + w, top_left[1] + h), path)
+    doc.xref_set_key(a.xref, "PahinaLegend", "true")
+    return a
 
 
 def add_date(page, pt, fontsize=12, **style):
     return add_text(page, pt, datetime.date.today().strftime("%m/%d/%Y"), fontsize, **style)
+
+
+def is_markup(annot) -> bool:
+    return annot.type[1] in _MARKUP_TYPES
+
+
+def _hit(annot, p) -> bool:
+    if not is_markup(annot):
+        return (annot.rect + (-HIT, -HIT, HIT, HIT)).contains(p)
+    v = annot.vertices or []  # four corners per line marked
+    return any(pymupdf.Quad(v[i:i + 4]).rect.contains(p) for i in range(0, len(v) - 3, 4))
 
 
 def mark_at(page, pt):
@@ -378,7 +577,7 @@ def mark_at(page, pt):
     Keep `page` alive while you use the result: PyMuPDF frees an annotation with its page object."""
     p, hit = to_unrotated(page, pt), None
     for a in page.annots():
-        if a.type[1] in _OURS and (a.rect + (-HIT, -HIT, HIT, HIT)).contains(p):
+        if a.type[1] in _OURS and _hit(a, p):
             hit = a
     return hit
 
@@ -601,7 +800,7 @@ def text_style(annot) -> dict | None:
         look["font"], align = own, int(q) if q.isdigit() else 0
     fill = annot.colors["stroke"]  # a FreeText mark's background is its /C entry, which PyMuPDF reports as "stroke"
     return dict(font=look["font"], **flags, fontsize=look.get("fontsize", 12), color=tuple(look.get("color", (0.0, 0.0, 0.0))),
-                fill=tuple(fill) if fill else None, align=align, width=annot.border["width"])
+                fill=tuple(fill) if fill else None, align=align, width=annot.border["width"], border_color=_border_color(annot))
 
 
 def _adopt(annot):
@@ -644,12 +843,15 @@ def _write_rich(annot, style):
     doc.xref_set_key(annot.xref, "DS", _pdf_string(f"font: {shorthand}'{family}' ,sans-serif {size:.2f}pt;color:{_hex(style['color'])}"))
 
 
-def set_text_style(annot, font=None, fontsize=None, color=None, fill=KEEP, align=None, width=None, bold=None, italic=None, underline=None):
+def set_text_style(annot, font=None, fontsize=None, color=None, fill=KEEP, align=None, width=None, bold=None, italic=None, underline=None,
+                   border_color=KEEP):
     """Change a text mark. Only what is given changes; fill=None removes the background. The text re-wraps in its box."""
     _adopt(annot)
     doc = annot.parent.parent
     font = textfont.canonical(font) if font else None
     textfont.set_flags(annot, bold, italic, underline)
+    if border_color is not KEEP:
+        _set_border_color(annot, border_color)
     if font:  # the family the app draws it in; a mark the app has not drawn yet gets it from its /DA below
         doc.xref_set_key(annot.xref, textfont.MARKER, "/" + font.replace(" ", ""))
     if fill is None:
@@ -664,15 +866,26 @@ def set_text_style(annot, font=None, fontsize=None, color=None, fill=KEEP, align
     _finish(annot.parent, annot)
 
 
-def set_mark_style(annot, color=None, width=None, fontsize=None, **text):
-    if annot.type[1] == "FreeText":
-        set_text_style(annot, color=color, width=width, fontsize=fontsize, **text)
-    elif annot.type[1] not in ("Stamp", "Redact"):
-        if color is not None:
+def set_mark_style(annot, color=KEEP, width=None, fontsize=None, fill=KEEP, see_through=None, **text):
+    """Change a mark. Only what is given changes; None for `color` or `fill` means no line or no fill."""
+    kind = annot.type[1]
+    if kind == "FreeText":
+        set_text_style(annot, color=None if color is KEEP else color, width=width, fontsize=fontsize, fill=fill, **text)
+        return
+    if kind in ("Stamp", "Redact"):
+        return
+    if see_through is not None:
+        annot.set_opacity(_opacity(see_through))
+    if kind in _CLOSED or kind == "Line":
+        now = annot.colors
+        _paint(annot, tuple(now["stroke"] or ()) if color is KEEP else color,
+               tuple(now["fill"] or ()) if fill is KEEP else fill, annot.border["width"] if width is None else width)
+    else:
+        if color is not KEEP and color:
             annot.set_colors(stroke=color)
-        if width is not None:
-            annot.set_border(width=width)
-        annot.update()
+        if width is not None and not is_markup(annot):
+            annot.set_border(width=max(width, MIN_WIDTH))
+    annot.update()
 
 
 def delete_mark(page, annot):

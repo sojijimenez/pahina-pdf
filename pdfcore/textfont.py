@@ -231,7 +231,7 @@ def _num(*values) -> str:
 
 
 def redraw(page, annot, text, fontsize, color, fill, align, border, frame, size, callout=None, family="Courier New", bold=False,
-           italic=False, underline=False, first_baseline=None, pitch=None) -> bool:
+           italic=False, underline=False, first_baseline=None, pitch=None, border_color=None) -> bool:
     """Replace the mark's appearance stream. `frame` is the matrix from the text box's own frame (origin at its top left, x along the
     text, y down, in points) to PDF page space, which carries every rotation; `size` is the box's width and height in that frame
     (a callout's box, not its arrow); `callout` is (tip, start) in PDF page space or None. `first_baseline` (below the top of the box)
@@ -248,20 +248,22 @@ def redraw(page, annot, text, fontsize, color, fill, align, border, frame, size,
     p = pad(border)
     lines = wrap(text, m, fontsize, box_w - 2 * p)
     out = []
-    if callout:  # the line and its open arrow head, in page space, in the text colour
+    # shortcut: a reader that rebuilds the look itself draws the line in the text colour
+    edge = color if border_color is None else border_color
+    if callout:  # the line and its open arrow head, in page space, in the line colour
         (tx, ty), (sx, sy) = callout
         length = math.hypot(sx - tx, sy - ty) or 1
         ux, uy = (sx - tx) / length, (sy - ty) / length
         cos, sin = 0.88, 0.475  # the two arms leave the line at about 28 degrees, 10 pt long (as MuPDF draws it)
         a1 = (tx + 10 * (ux * cos - uy * sin), ty + 10 * (uy * cos + ux * sin))
         a2 = (tx + 10 * (ux * cos + uy * sin), ty + 10 * (uy * cos - ux * sin))
-        out.append(f"q {_num(*color)} RG {_num(max(border, 1))} w {_num(tx, ty)} m {_num(sx, sy)} l S "
+        out.append(f"q {_num(*edge)} RG {_num(max(border, 1))} w {_num(tx, ty)} m {_num(sx, sy)} l S "
                    f"{_num(*a1)} m {_num(tx, ty)} l {_num(*a2)} l S Q")
     out.append(f"q {_num(*frame)} cm")
     if fill:
         out.append(f"{_num(*fill)} rg 0 0 {_num(box_w, box_h)} re f")
     if border > 0:
-        out.append(f"{_num(*color)} RG {_num(border)} w {_num(border / 2, border / 2, box_w - border, box_h - border)} re S")
+        out.append(f"{_num(*edge)} RG {_num(border)} w {_num(border / 2, border / 2, box_w - border, box_h - border)} re S")
     out.append(f"{_num(border, border, box_w - 2 * border, box_h - 2 * border)} re W n")  # the text stays inside the border
     out.append(f"{_num(*color)} rg")
     rules = []

@@ -12,7 +12,7 @@ from uihelpers import shown
 from pdfcore.document import PdfDoc
 from pdfcore.marks import add_box
 from ui.app import MainWindow
-from ui.pagedialogs import InsertDialog, MergeDialog, PagePicker, ReplaceDialog, SplitDialog
+from ui.pagedialogs import InsertDialog, CombineDialog, PagePicker, ReplaceDialog, SplitDialog
 
 
 def new_tab(w, name="made.pdf", pages=3, folder=None):
@@ -78,27 +78,27 @@ def test_a_tab_made_from_a_new_tab_uses_its_name(qapp):
 def test_merge_from_two_open_tabs_one_with_an_unsaved_mark_and_a_file(qapp, text_pdf, bookmarks_pdf):
     w = MainWindow(); a = shown(w, text_pdf); b = shown(w, bookmarks_pdf)
     a.pdf.checkpoint(); add_box(a.pdf.doc[0], (60, 300, 300, 340), "UNSAVED MARK", 14, (0, 0, 0), 1, "Arial", None, 0)
-    d = MergeDialog(w, w.other_tabs(None)); assert d.add_open.isEnabled() and [x.text() for x in d.open_menu.actions()] == ["text.pdf", "bookmarks.pdf"]
+    d = CombineDialog(w, w.other_tabs(None)); assert d.add_open.isEnabled() and [x.text() for x in d.open_menu.actions()] == ["text.pdf", "bookmarks.pdf"]
     d.open_menu.actions()[0].trigger(); d.open_menu.actions()[1].trigger(); d.add_files([text_pdf]); assert d.table.rowCount() == 3
     d.set_pages(1, "1-2"); d.set_pages(2, "10"); merged = d.run()
     assert merged.page_count == 10 + 2 + 1 and "UNSAVED MARK" in " ".join(x.info["content"] for x in merged[0].annots())
-    assert d.merged_name == "text_merged.pdf"
-    w.open_new(merged, d.merged_name, d.merged_folder); assert w.current_tab().title == "text_merged.pdf" and w.current_tab().pdf.path is None
+    assert d.merged_name == "text_combined.pdf"
+    w.open_new(merged, d.merged_name, d.merged_folder); assert w.current_tab().title == "text_combined.pdf" and w.current_tab().pdf.path is None
 
 
 def test_merge_with_no_other_open_tab_greys_the_button(qapp):
-    assert not MergeDialog(None).add_open.isEnabled()
+    assert not CombineDialog(None).add_open.isEnabled()
 
 
 def test_merge_an_open_protected_tab_keeps_working(qapp, encrypted_pdf):
     w = MainWindow(); t = w.open_file(encrypted_pdf) if False else None
     from ui.app import DocTab
     tab = DocTab(PdfDoc.open(encrypted_pdf, "secret")); w.tabs.addTab(tab, "p")
-    d = MergeDialog(w, [tab]); d.add_tab(tab); assert d.run().page_count == 3
+    d = CombineDialog(w, [tab]); d.add_tab(tab); assert d.run().page_count == 3
 
 
 def test_reorder_by_buttons_and_by_drag(qapp, text_pdf, bookmarks_pdf):
-    d = MergeDialog(None); d.add_files([text_pdf, bookmarks_pdf, text_pdf]); names = lambda: [d.table.item(i, 0).text() for i in range(3)]
+    d = CombineDialog(None); d.add_files([text_pdf, bookmarks_pdf, text_pdf]); names = lambda: [d.table.item(i, 0).text() for i in range(3)]
     d.set_pages(2, "5"); d.table.selectRow(2); d.move_selected(-1)
     assert names() == ["text.pdf", "text.pdf", "bookmarks.pdf"] and d.table.item(1, 1).text() == "5" and d.table.item(2, 1).text() == ""  # pages travel with the row
     d.table.selectRow(2); d.move_selected(-5); assert names()[2] == "bookmarks.pdf"  # off the top: nothing
@@ -106,17 +106,17 @@ def test_reorder_by_buttons_and_by_drag(qapp, text_pdf, bookmarks_pdf):
     mime = d.table.mimeData(d.table.selectedItems()); y = d.table.rowViewportPosition(0) + 3
     d.table.dropEvent(QDropEvent(QPointF(20, y), Qt.MoveAction, mime, Qt.LeftButton, Qt.NoModifier))
     assert names() == ["bookmarks.pdf", "text.pdf", "text.pdf"] and d.table.item(2, 1).text() == "5"
-    assert d.merged_name == "text_merged.pdf"  # named after the first file added, not after the order now
+    assert d.merged_name == "text_combined.pdf"  # named after the first file added, not after the order now
     assert d.run().page_count == 6 + 10 + 1 and labels(d.merged)[-1] == "5"
 
 
 def test_a_drop_of_something_else_is_ignored(qapp, text_pdf):
-    d = MergeDialog(None); d.add_files([text_pdf, text_pdf]); d.table.selectRow(1); mime = QMimeData(); mime.setText("not a row")
+    d = CombineDialog(None); d.add_files([text_pdf, text_pdf]); d.table.selectRow(1); mime = QMimeData(); mime.setText("not a row")
     d.table.dropEvent(QDropEvent(QPointF(20, 3), Qt.MoveAction, mime, Qt.LeftButton, Qt.NoModifier)); assert d.table.rowCount() == 2
 
 
 def test_choose_pages_ticks_fill_the_pages_box_and_the_merge_uses_them(qapp, text_pdf, monkeypatch):
-    d = MergeDialog(None); d.add_files([text_pdf]); d.table.selectRow(0); shownpicker, starts = [], []
+    d = CombineDialog(None); d.add_files([text_pdf]); d.table.selectRow(0); shownpicker, starts = [], []
 
     def pick(self):
         shownpicker.append(self); assert self.count == 10 and (len(shownpicker) > 1 or self.ticked() == list(range(10)))  # all ticked at first
@@ -140,7 +140,7 @@ def test_the_picker_blank_when_all_ticked_and_needs_one_page(qapp, text_pdf):
 
 
 def test_choose_pages_without_a_row_says_so(qapp, text_pdf):
-    d = MergeDialog(None); d.add_files([text_pdf]); assert d.choose_pages() is False and "Click a file" in d.message.text()
+    d = CombineDialog(None); d.add_files([text_pdf]); assert d.choose_pages() is False and "Click a file" in d.message.text()
 
 
 # ---- split -------------------------------------------------------------------------------------------
@@ -215,7 +215,7 @@ def test_the_open_files_list_stays_open_while_picking(qapp, text_pdf, bookmarks_
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtTest import QTest
     w = MainWindow(); shown(w, text_pdf); shown(w, bookmarks_pdf)
-    d = MergeDialog(w, w.other_tabs(None)); m = d.open_menu; m.popup(d.mapToGlobal(d.rect().center())); assert m.isVisible()
+    d = CombineDialog(w, w.other_tabs(None)); m = d.open_menu; m.popup(d.mapToGlobal(d.rect().center())); assert m.isVisible()
     for act in m.actions():
         pos = m.actionGeometry(act).center()
         QTest.mouseClick(m, Qt.MouseButton.LeftButton, pos=pos)

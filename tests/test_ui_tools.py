@@ -15,7 +15,7 @@ from pdfcore.convert import ConvertError
 from pdfcore.edits import apply_redactions
 from ui.app import MainWindow
 from ui.tooldialogs import (
-    CompressDialog, ConvertDialog, OcrDialog, PicturesDialog, RedactTextDialog, WatermarkDialog, fmt_size,
+    CompressDialog, ConvertDialog, OcrDialog, RedactTextDialog, WatermarkDialog, fmt_size,
 )
 from ui.worker import run_in_thread
 
@@ -347,31 +347,7 @@ def _scan(tmp_path):
     out = tmp_path / "scan_src.pdf"; d.save(out); return out
 
 
-# ---- pictures and Word to PDF -----------------------------------------------------------------------
-
-def test_pictures_dialog_order_and_make(qapp, tmp_path, no_modal_boxes):
-    a, b = make_png(tmp_path / "a.png", 800, 600), make_png(tmp_path / "b.png", 600, 800); w = MainWindow(); d = PicturesDialog(w)
-    d.add_files([a, b]); assert d.paths() == [a, b]
-    d.files.setCurrentRow(1); d.move_selected(-1); assert d.paths() == [b, a]
-    d.make(); tab = w.current_tab(); pdf = tab.pdf.doc  # a new unsaved tab, named after the first picture, nothing written
-    assert tab.title == "b.pdf" and tab.pdf.path is None and tab.pdf.modified and pdf.page_count == 2 and pdf[0].rect.height > pdf[0].rect.width
-    assert no_modal_boxes["offered"] == [] and sorted(p.name for p in tmp_path.iterdir()) == ["a.png", "b.png"]
-
-
-def test_pictures_dialog_messages(qapp, tmp_path):
-    d = PicturesDialog(MainWindow())
-    with pytest.raises(ValueError, match="Add at least one"):
-        d.run()
-    bad = tmp_path / "bad.png"; bad.write_bytes(b"nope"); d.add_files([str(bad)])
-    with pytest.raises(ValueError, match="bad.png cannot be read"):
-        d.run()
-    d.make(); assert "bad.png cannot be read" in d.message.text()
-
-
-def test_pictures_dialog_remove(qapp, tmp_path):
-    a, b = make_png(tmp_path / "a.png", 10, 10), make_png(tmp_path / "b.png", 10, 10); d = PicturesDialog(MainWindow()); d.add_files([a, b])
-    d.files.setCurrentRow(0); d.files.item(0).setSelected(True); d.files.takeItem(0); assert d.paths() == [b]
-
+# ---- Word to PDF -----------------------------------------------------------------------
 
 def test_make_pdf_from_word_with_the_real_thing(qapp, tmp_path, no_modal_boxes):
     src = tmp_path / "w.docx"; doc = docx.Document(); doc.add_paragraph("Hello from the thread"); doc.save(src)
@@ -389,12 +365,10 @@ def test_make_pdf_from_word_neither_installed_is_a_message(qapp, tmp_path, monke
 
 # ---- the Tools menu -----------------------------------------------------------------------------------
 
-def test_tools_menu_lists_everything(qapp):
-    w = MainWindow(); top = [a.text() for a in w.menu_tools.actions() if a.text()]
-    assert top == ["&Watermark…", "&Mark text for redaction…", "Apply redactions", "&Compress…", "Convert PDF &to",
-                   "Make PDF from &pictures…", "Make PDF from a W&ord file…", "&OCR (make searchable)…"]
-    sub = next(a for a in w.menu_tools.actions() if a.text() == "Convert PDF &to").menu()
-    assert [a.text() for a in sub.actions()] == ["&Word…", "&Excel…", "&Pictures…", "&Text…"]
+def test_convert_menu_lists_everything(qapp):
+    w = MainWindow(); top = [a.text() for a in w.menu_convert.actions() if a.text()]
+    assert top == ["&Pictures to PDF…", "W&ord to PDF…", "PDF to &Word…", "PDF to &Excel…", "PDF to P&ictures…", "PDF to &Text…",
+                   "Make &searchable (OCR)…", "&Compress…"]
 
 
 def test_tools_menu_needs_a_document_except_making_pdfs(qapp, text_pdf):
@@ -406,18 +380,18 @@ def test_tools_menu_needs_a_document_except_making_pdfs(qapp, text_pdf):
 
 def test_menu_items_open_their_dialogs_on_the_current_tab(qapp, text_pdf, monkeypatch):
     w = MainWindow(); t = shown(w, text_pdf); opened = []
-    for cls in (WatermarkDialog, RedactTextDialog, CompressDialog, OcrDialog, ConvertDialog, PicturesDialog):
-        monkeypatch.setattr(cls, "exec", lambda self, cls=cls: opened.append((cls.__name__, getattr(self, "kind", None), getattr(self, "tab", None) is t or cls is PicturesDialog)) or 0)
-    for key in ("watermark", "mark_text", "compress", "ocr", "convert_word", "convert_excel", "convert_images", "convert_text", "pictures"):
+    for cls in (WatermarkDialog, RedactTextDialog, CompressDialog, OcrDialog, ConvertDialog):
+        monkeypatch.setattr(cls, "exec", lambda self, cls=cls: opened.append((cls.__name__, getattr(self, "kind", None), getattr(self, "tab", None) is t)) or 0)
+    for key in ("watermark", "mark_text", "compress", "ocr", "convert_word", "convert_excel", "convert_images", "convert_text"):
         w.tool_menu_actions[key].trigger()
-    assert [o[0] for o in opened] == ["WatermarkDialog", "RedactTextDialog", "CompressDialog", "OcrDialog"] + ["ConvertDialog"] * 4 + ["PicturesDialog"]
+    assert [o[0] for o in opened] == ["WatermarkDialog", "RedactTextDialog", "CompressDialog", "OcrDialog"] + ["ConvertDialog"] * 4
     assert [o[1] for o in opened[4:8]] == ["word", "excel", "images", "text"] and all(o[2] for o in opened)
 
 
 def test_apply_redactions_is_in_the_menu_and_works(qapp, text_pdf, monkeypatch):
     w = MainWindow(); t = shown(w, text_pdf); d = RedactTextDialog(t); d.term.setText("beta"); d.apply()
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
-    next(a for a in w.menu_tools.actions() if a.text() == "Apply redactions").trigger()
+    next(a for a in w.menu_redact.actions() if a.text() == "Apply redactions").trigger()
     assert not t.pdf.doc[0].search_for("beta"); t.undo(); t.undo(); assert not t.pdf.can_undo
 
 

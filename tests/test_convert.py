@@ -7,7 +7,7 @@ import pytest
 from helpers import make_png, open_
 
 from pdfcore.convert import (
-    ConvertError, images_to_pdf, to_excel, to_images, to_text, to_word, word_to_pdf,
+    ConvertError, to_excel, to_images, to_text, to_word, word_to_pdf,
 )
 
 
@@ -56,17 +56,6 @@ def test_to_text(text_pdf, tmp_path):
 def test_to_text_is_utf8(text_pdf, tmp_path):
     d = open_(text_pdf); d[0].insert_text((100, 300), "Señor", fontsize=12)
     out = tmp_path / "o.txt"; to_text(d, str(out)); assert "Señor" in out.read_text("utf-8")
-
-
-def test_images_to_pdf(tmp_path):
-    a, b = make_png(tmp_path / "a.png", 800, 600), make_png(tmp_path / "b.png", 600, 800)
-    d = images_to_pdf([a, b]); assert d.page_count == 2 and d[0].rect.width > d[0].rect.height
-    assert d[1].rect.height > d[1].rect.width and d[0].rect.width == pytest.approx(800 * 72 / 96, abs=1)
-
-
-def test_images_to_pdf_keeps_given_order(tmp_path):
-    a, b = make_png(tmp_path / "a.png", 800, 600), make_png(tmp_path / "b.png", 600, 800)
-    assert images_to_pdf([b, a])[0].rect.height > images_to_pdf([b, a])[0].rect.width
 
 
 def test_word_to_pdf(tmp_path):

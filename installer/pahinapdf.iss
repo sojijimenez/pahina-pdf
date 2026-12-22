@@ -2,7 +2,7 @@
 ; Installs for the current user only: no administrator rights, nothing outside the user's own folders and HKCU.
 
 #define AppName "Pahina PDF"
-#define AppVersion "1.1.4"
+#define AppVersion "1.2.0"
 #define AppExe "PahinaPDF.exe"
 
 [Setup]

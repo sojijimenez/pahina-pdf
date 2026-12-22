@@ -3,6 +3,7 @@ import os
 
 import pymupdf
 import pytest
+from PySide6.QtCore import QEvent
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -143,7 +144,12 @@ def qapp():
         for name in files:
             QFontDatabase.addApplicationFont(os.path.join(textfont.FONTS_DIR, name))
     theme.apply(app)
-    return app
+    yield app
+    # A test's dialog with no parent stays alive (its own signals hold it) until Python shuts down, after the application:
+    # that crashed about half of the runs. The app gives every window a parent, so only tests leave these behind.
+    for w in [w for w in app.topLevelWidgets() if w.parent() is None]:  # menus with a parent go with it
+        w.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture

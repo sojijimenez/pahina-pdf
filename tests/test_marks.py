@@ -77,9 +77,9 @@ def test_select_move_edit_delete(text_pdf):
     delete_mark(d[0], a); assert d[0].first_annot is None
 
 
-def test_mark_at_ignores_other_annotations(text_pdf):
-    d = open_(text_pdf); d[0].add_highlight_annot(d[0].search_for("alpha")[0])
-    assert mark_at(d[0], (100, 100)) is None
+def test_mark_at_finds_foreign_highlights_but_ignores_other_annotations(text_pdf):
+    page = open_(text_pdf)[0]; page.add_highlight_annot(page.search_for("alpha")[0]); page.add_text_annot((300, 300), "note")
+    assert mark_at(page, (80, 108)).type[1] == "Highlight" and mark_at(page, (305, 305)) is None
 
 
 def test_set_mark_style(text_pdf):

@@ -131,7 +131,15 @@ def run() -> list[tuple[str, str]]:
                     raise ValueError("a font was not embedded")
             return f"{len(families)} fonts, bold italic underline, {len(data)} bytes, subsets embedded"
 
+        def signature():
+            from pdfcore.signature import clean  # OpenCV and numpy inside the installed program
+            sheet = pymupdf.open().new_page(width=300, height=120)
+            sheet.draw_bezier((30, 90), (90, 10), (180, 110), (270, 30), color=(0, 0, 0.5), width=3)
+            path = os.path.join(tmp, "signed.png")
+            sheet.get_pixmap(dpi=150).save(path)
+            return f"paper removed, {len(clean(path))} bytes"
+
         for name, fn in (("render", render), ("ocr", ocr), ("word", word), ("compress", compress), ("window", window),
-                         ("single_window", single_window), ("fonts", fonts)):
+                         ("single_window", single_window), ("fonts", fonts), ("signature", signature)):
             step(name, fn)
     return done

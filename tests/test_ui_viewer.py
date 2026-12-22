@@ -212,12 +212,11 @@ def test_save_error_is_a_message_and_keeps_tab(qapp, text_pdf, monkeypatch):
 
 def test_title_and_status_follow_changes(qapp, text_pdf):
     w = MainWindow(); t = shown(w, text_pdf)
-    assert w.page_edit.text() == "1" and w.page_label.text() == "/ 10" and w.windowTitle() == "text.pdf - Pahina PDF" and w.tabs.tabText(0) == "text.pdf"
-    t.view.goto(4); assert w.page_edit.text() == "5" and w.page_box.value() == 5
-    w.page_edit.setText("8"); w.page_edit.returnPressed.emit(); assert t.view.current_page() == 7
-    w.page_edit.setText("999"); w.page_edit.returnPressed.emit(); assert t.view.current_page() == 9 and w.page_edit.text() == "10"
+    assert w.page_box.value() == 1 and w.page_total.text().strip() == "/ 10" and w.windowTitle() == "text.pdf - Pahina PDF by sojicreates" and w.tabs.tabText(0) == "text.pdf"
+    t.view.goto(4); assert w.page_box.value() == 5
+    w.page_box.setValue(999); assert t.view.current_page() == 9 and w.page_box.value() == 10
     t.pdf.checkpoint(); t.pdf.doc[0].set_rotation(90); t.refresh([0])
-    assert w.tabs.tabText(0) == "text.pdf *" and w.act_undo.isEnabled() and "%" in w.zoom_label.text()
+    assert w.tabs.tabText(0) == "text.pdf *" and w.act_undo.isEnabled() and w.zoom_box.currentText() == "Fit width"
     w.page_box.setValue(8); assert t.view.current_page() == 7
 
 
@@ -269,5 +268,5 @@ def test_close_event_asks_for_each_unsaved_tab(qapp, text_pdf, monkeypatch):
 
 
 def test_menus_exist(qapp):
-    w = MainWindow(); assert [a.text() for a in w.menuBar().actions()] == ["&File", "&Edit", "&View", "&Pages", "&Tools", "&Help"]
+    w = MainWindow(); assert [a.text() for a in w.menuBar().actions()] == ["&Home", "&Mark up and sign", "&Pages", "&Convert", "&Redact"]
     assert not w.act_save.isEnabled()  # nothing open yet

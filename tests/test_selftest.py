@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def test_selftest_steps_all_pass():
     lines = selftest.run()
-    assert [name for name, _ in lines] == ["render", "ocr", "word", "compress", "window", "single_window", "fonts"] and all(detail for _, detail in lines)
+    assert [name for name, _ in lines] == ["render", "ocr", "word", "compress", "window", "single_window", "fonts", "signature"] and all(detail for _, detail in lines)
 
 
 def test_main_selftest_prints_ok_and_exits_zero(capsys, tmp_path, monkeypatch):

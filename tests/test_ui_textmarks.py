@@ -54,16 +54,21 @@ def test_the_bar_shows_the_selected_marks_values_and_the_defaults_again_after(qa
     assert b.fill_button.icon().pixmap(16, 16).toImage().pixelColor(8, 8).name() == "#ffff80"
     assert all(x.isEnabled() for x in (b.font_box, b.size_box, b.fill_button, b.align_box))
     click(t, 0, (300, 700))  # empty page: nothing selected
-    assert (b.font_box.currentText(), b.size_box.value(), b.align_box.currentText()) == ("Courier New", 12, "Left") and b.fill_button.isEnabled()
+    assert (b.font_box.currentText(), b.size_box.value(), b.align_box.currentText()) == ("Courier New", 12, "Left") and not b.fill_button.isVisible()  # no tool that draws: the control is gone
 
 
-def test_a_shape_selected_shows_colour_and_width_and_greys_the_text_controls(qapp, text_pdf):
+def test_a_shape_selected_shows_colour_and_width_and_no_text_controls(qapp, text_pdf):
     w = MainWindow(); t = shown(w, text_pdf); add_shape(t.pdf.doc[0], "rect", (50, 300), (150, 360), color=(0, 0, 1), width=3); t.refresh(); click(t, 0, (50, 330))
-    b = bar(w); assert b.width_box.value() == 3 and not any(x.isEnabled() for x in (b.font_box, b.size_box, b.fill_button, b.align_box))
-    click(t, 0, (300, 700)); assert all(x.isEnabled() for x in (b.font_box, b.size_box, b.fill_button, b.align_box))
+    b = bar(w); assert b.width_box.value() == 3 and not any(x.isEnabled() for x in (b.font_box, b.size_box, b.align_box))
+    assert b.fill_button.isEnabled()  # a shape has a fill
+    click(t, 0, (300, 700)); assert not any(x.isVisible() for x in (b.font_box, b.size_box, b.fill_button, b.align_box))
 
 
 # ---- each bar value changes the mark, as one undo step -----------------------------------------------------------
+
+def swatch_of(button, section, name):
+    return next(x for x in button.menu().buttons(section) if x.toolTip() == name)
+
 
 def one_step(t, before):
     """The change is exactly one undo step: after one undo the mark looks like `before`."""
@@ -81,11 +86,11 @@ def test_changing_the_bar_changes_the_selected_mark_and_undo_restores_it(qapp, t
     elif what == "size":
         b.size_box.setValue(30); assert style(t, page_no)["fontsize"] == 30
     elif what == "colour":
-        next(a for a in b.color_button.menu().actions() if a.text() == "Green").trigger(); assert style(t, page_no)["color"][1] > 0.4
+        swatch_of(b.color_button, "theme", "Green").click(); assert style(t, page_no)["color"][1] > 0.4
     elif what == "fill":
-        next(a for a in b.fill_button.menu().actions() if a.text() == "Gold").trigger(); assert style(t, page_no)["fill"][0] == pytest.approx(1)
+        swatch_of(b.fill_button, "theme", "Gold").click(); assert style(t, page_no)["fill"][0] == pytest.approx(1)
     elif what == "no fill":
-        next(a for a in b.fill_button.menu().actions() if a.text() == "No fill").trigger(); assert style(t, page_no)["fill"] is None
+        swatch_of(b.fill_button, "none", "No fill").click(); assert style(t, page_no)["fill"] is None
     elif what == "align":
         b.align_box.setCurrentText("Centre"); assert style(t, page_no)["align"] == 1
     else:

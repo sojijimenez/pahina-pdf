@@ -1,4 +1,4 @@
-"""Page tool dialogs: merge, split, insert, replace."""
+"""Page tool dialogs: combine files, split, insert, replace."""
 import os
 import re
 
@@ -13,10 +13,14 @@ from PySide6.QtWidgets import (
 from pdfcore.document import PdfError
 from pdfcore.pagerange import format_ranges, parse_ranges
 from ui import theme
+from pdfcore import pictures
 from pdfcore.pageops import extract_pages, merge, split_by_bookmarks, split_every, unique_path, write_pdf
 
 APP = "Pahina PDF"
 PICK_PDF = "PDF files (*.pdf)"
+_PATTERNS = " ".join("*" + e for e in pictures.EXTENSIONS)
+PICK_COMBINE = f"PDFs and pictures (*.pdf {_PATTERNS});;PDF files (*.pdf);;Pictures ({_PATTERNS})"
+PAPER_CHOICES = (("A4", "A4"), ("Letter", "Letter"), ("Long (8.5 x 13 in)", "Long"), ("Keep picture size", None))
 BAD_NAME_CHARS = "[" + chr(92) * 2 + '/:*?"<>|]+'  # characters a file name cannot hold
 
 
@@ -31,6 +35,11 @@ def source_page_count(path: str) -> int:
         raise
     except Exception:
         raise ValueError("This file is not a PDF or is damaged. Try opening it in your browser to check.") from None
+
+
+def dropped_files(mime) -> list[str]:
+    """The PDFs and pictures among the files being dragged."""
+    return [p for p in (u.toLocalFile() for u in mime.urls()) if p.lower().endswith(".pdf") or pictures.is_picture(p)]
 
 
 def _primary(text: str) -> QPushButton:
@@ -108,8 +117,9 @@ class PagePicker(QDialog):
 
 
 class _FileTable(QTableWidget):
-    """The merge list. A row dragged to another place there is moved by us (Qt's own move would drop the data we keep on each row)."""
+    """The Combine files list. A row dragged to another place there is moved by us (Qt's own move would drop the data we keep on each row)."""
     rowMoved = Signal(int, int)
+    filesDropped = Signal(list)
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -118,7 +128,25 @@ class _FileTable(QTableWidget):
         self.setDragDropMode(QTableWidget.DragDropMode.InternalMove)
         self.setDropIndicatorShown(True)
 
+    # files dragged in from Windows: Qt's row-moving mode would refuse them
+    def dragEnterEvent(self, e):
+        if dropped_files(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e):
+        if dropped_files(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            super().dragMoveEvent(e)
+
     def dropEvent(self, e):
+        files = dropped_files(e.mimeData())
+        if files:
+            e.acceptProposedAction()
+            self.filesDropped.emit(files)
+            return
         if e.source() is not self and not e.mimeData().hasFormat("application/x-qabstractitemmodeldatalist"):  # not one of our rows
             return
         rows = {i.row() for i in self.selectedItems()}
@@ -140,16 +168,16 @@ class _StayOpenMenu(QMenu):
         super().mouseReleaseEvent(e)
 
 
-class MergeDialog(QDialog):
-    """Several PDFs into one, shown afterwards as a new tab. Files from disk and open tabs can be mixed, reordered, and cut down to
-    chosen pages (a Pages box per row, or Choose pages…). Nothing is written to disk."""
+class CombineDialog(QDialog):
+    """PDFs and pictures into one PDF, shown afterwards as a new tab. Files from disk and open tabs can be mixed, reordered, and
+    cut down to chosen pages (a Pages box per row, or Choose pages…). Nothing is written to disk."""
 
     def __init__(self, parent=None, open_tabs=None):
         super().__init__(parent)
-        self.setWindowTitle("Merge files")
+        self.setWindowTitle("Combine files")
+        self.setAcceptDrops(True)
         self.resize(760, 440)
         self.merged: pymupdf.Document | None = None
-        self.merged_name = "merged.pdf"
         self.merged_folder: str | None = None
         self.open_tabs = list(open_tabs or [])
         self.table = _FileTable(0, 3)
@@ -174,8 +202,17 @@ class MergeDialog(QDialog):
         top = QHBoxLayout()
         top.addWidget(self.table)
         top.addLayout(side)
+        self.paper = QComboBox()
+        for label, paper in PAPER_CHOICES:
+            self.paper.addItem(label, paper)
+        paper_row = QHBoxLayout()
+        paper_row.addWidget(QLabel("Put each picture on:"))
+        paper_row.addWidget(self.paper)
+        paper_row.addWidget(QLabel("PDF pages keep their own size."))
+        paper_row.addStretch()
         self.message = QLabel("")
-        self.go = _primary("Merge")
+        self.message.setWordWrap(True)
+        self.go = _primary("Combine")
         cancel = QPushButton("Cancel")
         buttons = QHBoxLayout()
         buttons.addWidget(self.message, 1)
@@ -183,7 +220,8 @@ class MergeDialog(QDialog):
         buttons.addWidget(cancel)
         lay = QVBoxLayout(self)
         lay.addLayout(top)
-        lay.addWidget(QLabel("The merged file opens as a new tab. Nothing is saved until you save it."))
+        lay.addLayout(paper_row)
+        lay.addWidget(QLabel("Add or drop PDFs and pictures. The result opens as a new tab. Nothing is saved until you save it."))
         lay.addLayout(buttons)
         add.clicked.connect(self._add_dialog)
         remove.clicked.connect(self.remove_selected)
@@ -191,20 +229,37 @@ class MergeDialog(QDialog):
         down.clicked.connect(lambda: self.move_selected(1))
         self.choose.clicked.connect(self.choose_pages)
         self.table.rowMoved.connect(self.move_row)
+        self.table.filesDropped.connect(self.add_files)
         self.go.clicked.connect(self._merge_clicked)
         cancel.clicked.connect(self.reject)
 
     # ---- the file list --------------------------------------------------------------------------
 
+    def dragEnterEvent(self, e):
+        if dropped_files(e.mimeData()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.add_files(dropped_files(e.mimeData()))
+        e.acceptProposedAction()
+
+    @property
+    def merged_name(self) -> str:
+        """What the result is called, from the first file added (photo.pdf when the list is only pictures)."""
+        names = [self.table.item(r, 0).text() for r in range(self.table.rowCount())]
+        if not names:
+            return "combined.pdf"
+        return os.path.splitext(self._first)[0] + (".pdf" if all(map(pictures.is_picture, names)) else "_combined.pdf")
+
     def _add_dialog(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Choose PDFs to merge", "", PICK_PDF)
+        files, _ = QFileDialog.getOpenFileNames(self, "Choose PDFs and pictures", "", PICK_COMBINE)
         self.add_files(files)
 
     def add_files(self, paths):
         for path in paths:
             try:
-                count = source_page_count(path)
-            except ValueError as e:
+                count = pictures.page_count(path) if pictures.is_picture(path) else source_page_count(path)
+            except (ValueError, PdfError) as e:
                 QMessageBox.warning(self, APP, f"{os.path.basename(path)}: {e}")
                 continue
             self._add_row(os.path.basename(path), path, count, path, os.path.dirname(path))
@@ -227,8 +282,8 @@ class MergeDialog(QDialog):
         self.table.setItem(r, 0, item)
         self.table.setItem(r, 1, QTableWidgetItem(""))
         self.table.setItem(r, 2, total)
-        if r == 0:  # the first file names the merged one and says where to suggest saving it
-            self.merged_name = os.path.splitext(name)[0] + "_merged.pdf"
+        if r == 0:  # the first file names the result and says where to suggest saving it
+            self._first = name
             self.merged_folder = folder
 
     def set_pages(self, row: int, text: str):
@@ -269,7 +324,14 @@ class MergeDialog(QDialog):
         except ValueError:
             ticked = None  # a typo in the box: start from all pages
         name = self.table.item(r, 0).text()
-        if isinstance(source, str):
+        if isinstance(source, str) and pictures.is_picture(source):
+            try:
+                doc = pictures.to_doc(source, self.paper.currentData())
+            except PdfError as e:
+                QMessageBox.warning(self, APP, f"{name}: {e}")
+                return False
+            picker = PagePicker(self, doc, name, ticked)
+        elif isinstance(source, str):
             with pymupdf.open(source) as doc:
                 picker = PagePicker(self, doc, name, ticked)
         else:
@@ -279,12 +341,12 @@ class MergeDialog(QDialog):
         self.set_pages(r, picker.pages_text())
         return True
 
-    # ---- merging --------------------------------------------------------------------------------
+    # ---- combining ------------------------------------------------------------------------------
 
     def validate(self) -> str | None:
         """None if everything is fine, else a plain-English message that names the row."""
         if self.table.rowCount() == 0:
-            return "Add at least one file to merge."
+            return "Add at least one file to combine."
         for r in range(self.table.rowCount()):
             _, count = self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
             try:
@@ -294,7 +356,7 @@ class MergeDialog(QDialog):
         return None
 
     def run(self) -> pymupdf.Document:
-        """Merge. Returns the new document (not saved anywhere); raises ValueError (plain English) if something is wrong."""
+        """Combine. Returns the new document (not saved anywhere); raises ValueError (plain English) if something is wrong."""
         msg = self.validate()
         if msg:
             raise ValueError(msg)
@@ -302,6 +364,11 @@ class MergeDialog(QDialog):
         for r in range(self.table.rowCount()):
             source, count = self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
             text = self.table.item(r, 1).text()
+            if isinstance(source, str) and pictures.is_picture(source):
+                try:  # made here so that a picture that went bad since it was added is named
+                    source = pictures.to_doc(source, self.paper.currentData())
+                except PdfError as e:
+                    raise ValueError(f"{self.table.item(r, 0).text()}: {e}") from None
             items.append((source, parse_ranges(text, count) if text.strip() else None))
         self.merged = merge(items)
         return self.merged

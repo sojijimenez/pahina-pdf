@@ -11,7 +11,7 @@ from uihelpers import shown
 
 from pdfcore.document import PdfDoc
 from ui.app import MainWindow
-from ui.pagedialogs import InsertDialog, MergeDialog, ReplaceDialog, SplitDialog
+from ui.pagedialogs import InsertDialog, CombineDialog, ReplaceDialog, SplitDialog
 
 
 def consistent(t):
@@ -39,12 +39,12 @@ def test_thumb_rotate_selected(qapp, text_pdf):
 
 
 def test_merge_dialog(qapp, text_pdf, bookmarks_pdf, tmp_path):
-    d = MergeDialog(None); d.add_files([text_pdf, bookmarks_pdf]); d.set_pages(0, "1-3"); d.set_pages(1, "5")
+    d = CombineDialog(None); d.add_files([text_pdf, bookmarks_pdf]); d.set_pages(0, "1-3"); d.set_pages(1, "5")
     assert d.run().page_count == 4 and sorted(p.name for p in tmp_path.glob("*.pdf")) == ["bookmarks.pdf", "text.pdf"]  # nothing written
 
 
 def test_merge_dialog_bad_range_blocks(qapp, text_pdf):
-    d = MergeDialog(None); d.add_files([text_pdf]); d.set_pages(0, "0"); assert d.validate() is not None
+    d = CombineDialog(None); d.add_files([text_pdf]); d.set_pages(0, "0"); assert d.validate() is not None
 
 
 def test_split_dialog_every_n(qapp, text_pdf, tmp_path):
@@ -232,14 +232,14 @@ def test_pages_menu_acts_on_the_selection_and_is_off_without_a_tab(qapp, text_pd
 
 def test_menu_texts(qapp):
     w = MainWindow(); texts = [a.text() for a in w.menu_pages.actions() if a.text()]
-    assert "&Merge files…" in texts and "&Split this file…" in texts and "Rotate &all pages" in texts
+    assert "&Combine files…" in texts and "&Split this file…" in texts and "R&otate pages" in texts
 
 
 # ---- the dialogs ----------------------------------------------------------------------------------
 
 def test_merge_order_remove_and_default_name(qapp, text_pdf, bookmarks_pdf, tmp_path):
-    d = MergeDialog(None); d.add_files([text_pdf, bookmarks_pdf])
-    assert d.merged_name == "text_merged.pdf" and d.merged_folder == os.path.dirname(text_pdf) and d.table.item(1, 2).text() == "6"
+    d = CombineDialog(None); d.add_files([text_pdf, bookmarks_pdf])
+    assert d.merged_name == "text_combined.pdf" and d.merged_folder == os.path.dirname(text_pdf) and d.table.item(1, 2).text() == "6"
     d.table.selectRow(1); d.move_selected(-1); assert d.table.item(0, 0).text() == "bookmarks.pdf" and d.table.item(1, 0).text() == "text.pdf"
     d.set_pages(0, "1"); m = d.run()
     assert m.page_count == 11 and labels(m)[0] == "1"
@@ -247,35 +247,35 @@ def test_merge_order_remove_and_default_name(qapp, text_pdf, bookmarks_pdf, tmp_
 
 
 def test_merge_bad_range_names_the_row(qapp, text_pdf, bookmarks_pdf):
-    d = MergeDialog(None); d.add_files([text_pdf, bookmarks_pdf]); d.set_pages(1, "9"); msg = d.validate()
+    d = CombineDialog(None); d.add_files([text_pdf, bookmarks_pdf]); d.set_pages(1, "9"); msg = d.validate()
     assert msg.startswith("Row 2 (bookmarks.pdf):") and "Page 9 does not exist" in msg
     with pytest.raises(ValueError):
         d.run()
 
 
 def test_merge_needs_files(qapp, text_pdf):
-    d = MergeDialog(None); assert "Add at least one file" in d.validate()
+    d = CombineDialog(None); assert "Add at least one file" in d.validate()
     d.add_files([text_pdf]); assert d.validate() is None
 
 
 def test_merge_rejects_unusable_files(qapp, tmp_path, encrypted_pdf, monkeypatch):
     msgs = []; monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: msgs.append(a[2])); bad = tmp_path / "bad.pdf"; bad.write_bytes(b"x")
-    d = MergeDialog(None); d.add_files([encrypted_pdf, str(bad)])
+    d = CombineDialog(None); d.add_files([encrypted_pdf, str(bad)])
     assert d.table.rowCount() == 0 and "password protected" in msgs[0] and "not a PDF" in msgs[1]
 
 
 def test_merge_button_reports_a_bad_row_in_the_dialog(qapp, text_pdf):
-    d = MergeDialog(None); d.add_files([text_pdf]); d.set_pages(0, "1,,3"); d.go.click()
+    d = CombineDialog(None); d.add_files([text_pdf]); d.set_pages(0, "1,,3"); d.go.click()
     assert "Row 1" in d.message.text() and d.merged is None
 
 
 def test_merge_button_makes_the_document_and_writes_nothing(qapp, text_pdf, bookmarks_pdf, tmp_path):
-    d = MergeDialog(None); d.add_files([text_pdf, bookmarks_pdf]); d.go.click()
+    d = CombineDialog(None); d.add_files([text_pdf, bookmarks_pdf]); d.go.click()
     assert d.result() == 1 and d.merged.page_count == 16 and sorted(q.name for q in tmp_path.glob("*.pdf")) == ["bookmarks.pdf", "text.pdf"]
 
 
 def test_merge_keeps_protected_page_order_of_ranges(qapp, text_pdf, tmp_path):
-    d = MergeDialog(None); d.add_files([text_pdf, text_pdf]); d.set_pages(0, "3, 1"); d.set_pages(1, "9-")
+    d = CombineDialog(None); d.add_files([text_pdf, text_pdf]); d.set_pages(0, "3, 1"); d.set_pages(1, "9-")
     assert labels(d.run()) == ["3", "1", "9", "10"]
 
 
@@ -341,8 +341,8 @@ def test_pages_menu_insert_and_replace_through_the_dialogs(qapp, text_pdf, bookm
 
 def test_merge_and_split_open_from_the_menu(qapp, text_pdf, bookmarks_pdf, monkeypatch):
     w = MainWindow(); t = shown(w, text_pdf)
-    monkeypatch.setattr(MergeDialog, "exec", lambda self: (self.add_files([text_pdf, bookmarks_pdf]), self.go.click(), 1)[-1])
-    w.act_merge.trigger(); assert w.tabs.count() == 2 and w.current_tab().pdf.page_count == 16 and w.current_tab().title == "text_merged.pdf"
+    monkeypatch.setattr(CombineDialog, "exec", lambda self: (self.add_files([text_pdf, bookmarks_pdf]), self.go.click(), 1)[-1])
+    w.act_merge.trigger(); assert w.tabs.count() == 2 and w.current_tab().pdf.page_count == 16 and w.current_tab().title == "text_combined.pdf"
     assert w.current_tab().pdf.path is None and w.current_tab().pdf.modified
     w.tabs.setCurrentIndex(0); monkeypatch.setattr(SplitDialog, "exec", lambda self: (self.mode_every.setChecked(True), self.n_spin.setValue(5), self.go.click(), 1)[-1])
     w.act_split.trigger(); assert w.tabs.count() == 4 and [w.tabs.widget(i).title for i in (2, 3)] == ["text_part01.pdf", "text_part02.pdf"]

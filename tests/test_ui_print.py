@@ -243,7 +243,7 @@ def test_file_print_and_ctrl_p_open_the_dialog(qapp, text_pdf, monkeypatch):
     t = shown(w, text_pdf); opened = []
     monkeypatch.setattr(PrintDialog, "exec", lambda self: opened.append(self.tab) or 0)
     assert w.act_print.isEnabled(); w.act_print.trigger(); assert opened == [t]
-    assert w.act_print in w.menu_file.actions()
+    assert w.act_print in w.menu_home.actions()
 
 
 # ---- one window: the choices reach the printer, and no other print window is made --------------------------

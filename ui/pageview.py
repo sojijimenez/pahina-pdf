@@ -4,7 +4,7 @@ from collections import OrderedDict
 
 import pymupdf
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QImage, QKeyEvent, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCursor, QTextOption
+from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QImage, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap, QTextBlockFormat, QTextCursor, QTextOption
 from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QTextEdit
 
 from ui import theme
@@ -55,7 +55,7 @@ class _Editor(QTextEdit):  # not QPlainTextEdit: that one ignores fixed line hei
         """How the text being typed looks now (the mark bar may have changed it): what the mark gets when this is committed."""
         s = self.style
         return dict(font=s.get("font") or "Arial", fontsize=self.fontsize, color=tuple(self.color), fill=s.get("fill"), align=s.get("align") or 0,
-                    width=self.border(), bold=bool(s.get("bold")), italic=bool(s.get("italic")), underline=bool(s.get("underline")))
+                    width=self.border(), border_color=s.get("border_color"), bold=bool(s.get("bold")), italic=bool(s.get("italic")), underline=bool(s.get("underline")))
 
     def restyle(self, **changed):
         """A change from the mark bar while typing (font, size, colour, fill, alignment, line, bold, italic, underline): it shows here at
@@ -145,7 +145,7 @@ class _Editor(QTextEdit):  # not QPlainTextEdit: that one ignores fixed line hei
         if fill:
             p.fillRect(self.viewport().rect(), QColor.fromRgbF(*fill))
         if self.border() > 0:
-            pen = QPen(QColor.fromRgbF(*self.color))
+            pen = QPen(QColor.fromRgbF(*(self.style.get("border_color") or self.color)))
             pen.setWidthF(self.border())
             p.setPen(pen)
             half = self.border() / 2
@@ -246,6 +246,25 @@ class PageView(QGraphicsView):
         self.horizontalScrollBar().valueChanged.connect(self._scrolled)
 
     # ---- geometry -------------------------------------------------------------------------------
+
+    # files dragged onto the page go to the window; a graphics view would otherwise keep them and do nothing
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            self.window().dragEnterEvent(e)
+        else:
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+        else:
+            super().dragMoveEvent(e)
+
+    def dropEvent(self, e):
+        if e.mimeData().hasUrls():
+            self.window().dropEvent(e)
+        else:
+            super().dropEvent(e)
 
     def _actual(self) -> float:
         """Scene pixels per point at 'actual size' (100%)."""
@@ -503,6 +522,7 @@ class PageView(QGraphicsView):
 
     def rotate_view(self, deg: int):
         """Turns the display only; nothing is written to the file."""
+        self.close_editor()  # what is being typed goes in first: the box was laid on the old turn
         self._vrot = (self._vrot + deg) % 360
         self._clear_pixmaps()
         self._relayout()
@@ -717,13 +737,23 @@ class PageView(QGraphicsView):
                     self._frame_items.append(h)
 
     def set_preview(self, shape):
-        """The rubber band while dragging: (page, "rect" | "ellipse" | "line", displayed point a, point b), or None."""
+        """The rubber band while dragging: (page, "rect" | "ellipse" | "line", displayed point a, point b),
+        (page, "path", displayed points, None) for the pen, or None."""
         for item in self._preview_items:
             self.scene().removeItem(item)
         self._preview_items = []
         if shape is None:
             return
         page, kind, a, b = shape
+        if kind == "path":
+            path = QPainterPath()
+            for i, p in enumerate(a):
+                at = self.page_to_scene(page, pymupdf.Rect(p.x, p.y, p.x, p.y)).topLeft()
+                path.lineTo(at) if i else path.moveTo(at)
+            item = self.scene().addPath(path, self._outline())
+            item.setZValue(4)
+            self._preview_items.append(item)
+            return
         ra = self.page_to_scene(page, pymupdf.Rect(a.x, a.y, a.x, a.y)).topLeft()
         rb = self.page_to_scene(page, pymupdf.Rect(b.x, b.y, b.x, b.y)).topLeft()
         if kind == "line":
@@ -760,13 +790,13 @@ class PageView(QGraphicsView):
         proxy = self.scene().addWidget(ed)
         proxy.resize(w, h)
         proxy.setTransformOriginPoint(0, 0)
-        proxy.setRotation(angle)
+        proxy.setRotation((angle + self._vrot) % 360)
         proxy.setPos(self.page_to_scene(page, pymupdf.Rect(origin.x, origin.y, origin.x, origin.y)).topLeft())
         proxy.setZValue(6)
         covers = []
         if cover and self._doc is not None:  # the old mark must not show through: the page as it is under it (other marks there are hidden too)
             scale = self._zoom * self.devicePixelRatioF()
-            pix = to_qpixmap(self._doc[page].get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=shown, annots=False, alpha=False))
+            pix = to_qpixmap(self._doc[page].get_pixmap(matrix=pymupdf.Matrix(scale, scale).prerotate(self._vrot), clip=shown, annots=False, alpha=False))
             item = QGraphicsPixmapItem(pix)
             item.setScale(1 / scale)
             item.setPos(self.page_to_scene(page, shown).topLeft())

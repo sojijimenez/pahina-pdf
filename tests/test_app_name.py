@@ -31,7 +31,7 @@ def test_the_new_names_are_in_place(qapp):
     from ui.app import APP, MainWindow
     iss = (ROOT / "installer" / "pahinapdf.iss").read_text("utf-8")
     spec = (ROOT / "installer" / "pahinapdf.spec").read_text("utf-8")
-    assert APP == "Pahina PDF" and MainWindow().windowTitle() == "Pahina PDF" and main.SELFTEST_FILE == "PahinaPDF-selftest.txt"
+    assert APP == "Pahina PDF" and MainWindow().windowTitle() == "Pahina PDF by sojicreates" and main.SELFTEST_FILE == "PahinaPDF-selftest.txt"
     assert 'AppExe "PahinaPDF.exe"' in iss and r"DefaultDirName={localappdata}\Programs\Pahina PDF" in iss
     assert "OutputBaseFilename=PahinaPDF-Setup-" in iss and 'ValueName: "PahinaPDF.pdf"' in iss and r"Software\Classes\PahinaPDF.pdf" in iss
     assert 'name="PahinaPDF"' in spec
@@ -49,4 +49,4 @@ def test_about_box_text_uses_the_new_name(qapp):
         ui.app.MainWindow().about()
     finally:
         QMessageBox.exec = orig
-    assert texts[0][0] == "About Pahina PDF" and f"Pahina PDF {ui.app.VERSION}" in texts[0][1]
+    assert texts[0][0] == "About Pahina PDF" and f"Version {ui.app.VERSION}" in texts[0][1] and "Pahina PDF by sojicreates" in texts[0][1]

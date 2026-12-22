@@ -295,13 +295,11 @@ def test_undo_clears_a_stale_selection(qapp, text_pdf):
 
 # ---- the mark bar ---------------------------------------------------------------------------------
 
-def test_markbar_palette_is_the_theme_palette(qapp):
-    w = MainWindow(); menu = w.mark_bar.color_button.menu()
-    names = [a.text() for a in menu.actions() if a.text() and not a.isSeparator()]
-    assert names[:7] == ["Navy", "Gold", "Red", "Green", "Black", "Slate", "White"] and names[7] == "More colours…"
-    for action, hex_ in zip(menu.actions()[:7], theme.MARK_COLORS):
-        action.trigger()
-        assert "#%02X%02X%02X" % tuple(round(c * 255) for c in w.mark_bar.style.color) == hex_
+def test_markbar_picker_offers_the_app_colours_and_new_marks_take_the_one_picked(qapp):
+    w = MainWindow(); w.mark_bar.set_context("text"); w.mark_bar.show_style(None); menu = w.mark_bar.color_button.menu()
+    for name, hex_ in (("Navy", theme.NAVY), ("Gold", theme.GOLD), ("Slate", theme.SLATE), ("White", theme.WHITE)):
+        next(b for b in menu.buttons("theme") if b.toolTip() == name).click()
+        assert "#%02X%02X%02X" % tuple(round(c * 255) for c in w.mark_bar.style.color_for("text")) == hex_
 
 
 def test_default_colours_text_black_shapes_red(qapp, text_pdf):

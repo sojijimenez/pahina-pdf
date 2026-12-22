@@ -4,8 +4,6 @@ from typing import Iterator, NamedTuple
 
 import pymupdf
 
-from pdfcore.marks import to_displayed
-
 CONTEXT = 40  # characters of snippet on each side of the match
 
 
@@ -34,9 +32,10 @@ def find_in_doc(doc, term, match_case=False):
     found = []
     for page in doc:
         # search_for ignores case, so for match case keep only the hits whose own text contains the term
-        rects = [to_displayed(page, r) for r in page.search_for(term)
-                 if not match_case or term in page.get_textbox(r)]
+        rects = [r for r in page.search_for(term) if not match_case or term in page.get_textbox(r)]
         if rects:
+            turn = page.rotation_matrix  # once per page: working it out for every hit is slow
+            rects = [r * turn for r in rects]
             found.append((page.number, rects))
     return found
 

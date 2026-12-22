@@ -12,6 +12,14 @@ FONT = "Segoe UI"
 # the colour picker starts with these, in this order
 MARK_COLORS = [NAVY, GOLD, RED, GREEN, BLACK, SLATE, WHITE]
 
+# Colours offered for marks on the page (data, not the app's look): the picker's rows, as in MS Office.
+STANDARD_COLORS = {"Dark red": "#C00000", "Red": "#FF0000", "Orange": "#FFC000", "Yellow": "#FFFF00", "Light green": "#92D050",
+                   "Green": "#00B050", "Light blue": "#00B0F0", "Blue": "#0070C0", "Dark blue": "#002060", "Purple": "#7030A0"}
+HIGHLIGHTER_COLORS = {"Yellow": "#FFFF00", "Bright green": "#00FF00", "Turquoise": "#00FFFF", "Pink": "#FF00FF",
+                      "Light blue": "#00B0F0", "Red": "#FF0000", "Grey": "#C0C0C0"}
+THEME_COLORS = {"White": WHITE, "Black": BLACK, "Surface": SURFACE, "Navy": NAVY, "Field navy": FIELD_NAVY,
+                "Red": RED, "Orange": ORANGE, "Gold": GOLD, "Green": GREEN, "Slate": SLATE}
+
 
 def rgba(color: str, percent: int) -> QColor:
     """A token colour at `percent` opacity."""
@@ -53,6 +61,8 @@ QToolButton { background: transparent; border: 1px solid transparent; border-rad
 QToolButton:hover { background: @WHITE@; border: 1px solid @BORDER@; }
 QToolButton:pressed, QToolButton:checked { background: @NAVY@; color: @WHITE@; border: 1px solid @NAVY@; border-bottom: 3px solid @GOLD@; }
 QToolButton:disabled { color: @BORDER@; }
+QToolBar#ribbonHolder { padding: 0; spacing: 0; }
+QTabWidget#ribbon QToolBar { border: none; }
 
 QTabWidget::pane { border: none; border-top: 1px solid @BORDER@; }
 QTabBar::tab { background: @WHITE@; color: @NAVY@; border: 1px solid @BORDER@; border-bottom: none; padding: 5px 12px; margin-right: 2px; }

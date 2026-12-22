@@ -1,4 +1,4 @@
-"""Tool dialogs: watermark, mark text for redaction, compress, convert, OCR, make a PDF from pictures.
+"""Tool dialogs: watermark, mark text for redaction, compress, convert, OCR.
 
 Slow work (compress, convert, OCR) runs on a COPY of the document in a worker thread (ui/worker.py), so the screen
 never touches a document a thread is writing. Each dialog has a run_sync() that does the same work on this thread."""
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from pdfcore.compress import LEVELS, compress
-from pdfcore.convert import images_to_pdf, to_excel, to_images, to_text, to_word
+from pdfcore.convert import Cancelled, to_excel, to_images, to_text, to_word
 from pdfcore.document import PdfDoc, PdfError
 from pdfcore.edits import add_watermark, mark_text_matches
 from pdfcore.ocr import ocr_document
@@ -285,22 +285,30 @@ KINDS = {"word": ("PDF to Word", ".docx"), "excel": ("PDF to Excel", ".xlsx"), "
          "images": ("PDF to pictures", "")}
 
 
-def _convert(work, kind, target, pages, fmt, dpi, stem, progress=None):
-    """The conversion itself. `work` is a copy of the document that only this thread uses."""
-    if kind == "word":
-        with tempfile.TemporaryDirectory() as tmp:  # pdf2docx reads a file; an unprotected one, so it can be read
-            src = os.path.join(tmp, "source.pdf")
-            with open(src, "wb") as f:
-                f.write(work.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE))
-            to_word(src, target, progress=progress)
+def _convert(work, kind, target, pages, fmt, dpi, stem, progress=None, cancel=None):
+    """The conversion itself. `work` is a copy of the document that only this thread uses. None when cancelled. One-file results are
+    made beside the target and moved onto it when whole, so Cancel or a failure leaves no half file and keeps what was there."""
+    try:
+        if kind == "images":
+            return to_images(work, pages, target, fmt, dpi, stem=stem, cancel=cancel)
+        folder = os.path.dirname(os.path.abspath(target))
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            made = os.path.join(tmp, "made" + KINDS[kind][1])
+            if kind == "word":
+                src = os.path.join(tmp, "source.pdf")  # pdf2docx reads a file; an unprotected one, so it can be read
+                with open(src, "wb") as f:
+                    f.write(work.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE))
+                to_word(src, made, progress=progress, cancel=cancel)
+            elif kind == "excel":
+                to_excel(work, made, cancel=cancel)
+            else:
+                to_text(work, made, cancel=cancel)
+            if cancel and cancel():
+                return None
+            os.replace(made, target)
         return target
-    if kind == "excel":
-        to_excel(work, target)
-        return target
-    if kind == "text":
-        to_text(work, target)
-        return target
-    return to_images(work, pages, target, fmt, dpi, stem=stem)
+    except Cancelled:
+        return None
 
 
 class ConvertDialog(_Dialog):
@@ -428,72 +436,3 @@ class OcrDialog(_Dialog):
 
 
 # ---- pictures to PDF -----------------------------------------------------------------------------------
-
-class PicturesDialog(_Dialog):
-    """Several pictures, in the order you choose, into one PDF."""
-
-    def __init__(self, window):
-        super().__init__(None, "Make a PDF from pictures", parent=window)
-        self.window_ = window
-        self.files = QListWidget()
-        add, remove, up, down = QPushButton("Add pictures…"), QPushButton("Remove"), QPushButton("Move up"), QPushButton("Move down")
-        side = QVBoxLayout()
-        for b in (add, remove, up, down):
-            side.addWidget(b)
-        side.addStretch()
-        top = QHBoxLayout()
-        top.addWidget(self.files)
-        top.addLayout(side)
-        self.lay.insertLayout(0, top)
-        self.lay.insertWidget(1, QLabel("The PDF opens as a new tab. Save it when you are happy with it."))
-        self.made = None
-        self.go.setText("Make PDF")
-        self.finish_layout()
-        self.resize(560, 380)
-        add.clicked.connect(self._add_dialog)
-        remove.clicked.connect(lambda: [self.files.takeItem(self.files.row(i)) for i in self.files.selectedItems()])
-        up.clicked.connect(lambda: self.move_selected(-1))
-        down.clicked.connect(lambda: self.move_selected(1))
-        self.go.clicked.connect(self.make)
-
-    def _add_dialog(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Choose pictures", "", "Pictures (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.gif)")
-        self.add_files(files)
-
-    def add_files(self, paths):
-        for p in paths:
-            item = QListWidgetItem(os.path.basename(p))
-            item.setData(Qt.ItemDataRole.UserRole, p)
-            item.setToolTip(p)
-            self.files.addItem(item)
-
-    def paths(self) -> list[str]:
-        return [self.files.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.files.count())]
-
-    def move_selected(self, step):
-        rows = [self.files.row(i) for i in self.files.selectedItems()]
-        if len(rows) != 1 or not 0 <= rows[0] + step < self.files.count():
-            return
-        item = self.files.takeItem(rows[0])
-        self.files.insertItem(rows[0] + step, item)
-        self.files.setCurrentRow(rows[0] + step)
-
-    def run(self):
-        """Make the PDF and open it as a new tab (the window's). Returns the tab; raises ValueError (plain English) if something is wrong."""
-        if not self.files.count():
-            raise ValueError("Add at least one picture.")
-        for p in self.paths():
-            try:
-                pymupdf.Pixmap(p)
-            except Exception:
-                raise ValueError(f"{os.path.basename(p)} cannot be read as a picture.") from None
-        first = self.paths()[0]
-        return self.window_.open_new(images_to_pdf(self.paths()), os.path.splitext(os.path.basename(first))[0] + ".pdf", os.path.dirname(first))
-
-    def make(self):
-        try:
-            self.made = self.run()
-        except (ValueError, PdfError) as e:
-            _red(self.message, str(e))
-            return
-        self.accept()

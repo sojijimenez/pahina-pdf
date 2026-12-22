@@ -10,7 +10,7 @@ from uihelpers import _scroll_to, _viewport_pos, click, double_click, drag, drag
 from pdfcore.marks import add_box, add_shape
 from ui.app import MainWindow
 from ui.tools import (
-    BoxTool, CalloutTool, CheckTool, CrossTool, DateTool, HandTool, RedactTool, SelectTool, ShapeTool, StampTool,
+    BoxTool, CalloutTool, DateTool, HandTool, RedactTool, SelectTool, ShapeTool, StampTool,
     TypewriterTool,
 )
 
@@ -41,7 +41,7 @@ def test_select_is_the_default_and_there_is_no_separate_text_or_mark_button(qapp
     w = MainWindow(); t = shown(w, text_pdf)
     assert isinstance(t.view.tool, SelectTool) and w.tool_actions["select"].isChecked()
     assert "text" not in w.tool_actions and list(w.tool_actions)[:2] == ["select", "hand"]
-    assert not any("Select text" in a.text() or "Select mark" in a.text() for a in w.tool_bar.actions())
+    assert not any("Select text" in a.text() or "Select mark" in a.text() for a in w.ribbon.widget(0).actions())
 
 
 def test_dragging_over_text_selects_it_and_ctrl_c_copies(qapp, text_pdf):
@@ -135,15 +135,15 @@ def test_stamp_then_select(qapp, text_pdf):
     placed(t, lambda t: StampTool(t, 0), lambda: click(t, 0, (200, 300)))
 
 
-@pytest.mark.parametrize("make", [CheckTool, CrossTool, DateTool])
-def test_check_cross_date_then_select(qapp, text_pdf, make):
+@pytest.mark.parametrize("make", [DateTool])
+def test_date_then_select(qapp, text_pdf, make):
     t = shown(MainWindow(), text_pdf)
     placed(t, make, lambda: click(t, 0, (200, 300)))
 
 
 def test_the_toolbar_follows_the_automatic_switch(qapp, text_pdf):
-    w = MainWindow(); t = shown(w, text_pdf); w.tool_actions["check"].trigger(); assert w.tool_actions["check"].isChecked()
-    click(t, 0, (200, 300)); assert w.tool_actions["select"].isChecked() and not w.tool_actions["check"].isChecked()
+    w = MainWindow(); t = shown(w, text_pdf); w.tool_actions["date"].trigger(); assert w.tool_actions["date"].isChecked()
+    click(t, 0, (200, 300)); assert w.tool_actions["select"].isChecked() and not w.tool_actions["date"].isChecked()
 
 
 def test_redact_keeps_its_tool_so_several_areas_can_be_marked(qapp, text_pdf):

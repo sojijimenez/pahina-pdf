@@ -3,6 +3,7 @@ import os
 from itertools import count
 
 import pymupdf
+from pymupdf import mupdf
 
 UNDO_LIMIT = 20
 
@@ -25,6 +26,16 @@ class OpenError(PdfError):
 
 class SaveError(PdfError):
     pass
+
+
+def _write_snapshot(doc) -> bytes:
+    """The bytes the document was loaded from plus what changed since, encryption kept. 20 to 30 times faster than
+    writing the whole file again. Raises for a repaired (damaged) or never-saved document."""
+    buffer = mupdf.fz_new_buffer(1024)
+    out = mupdf.FzOutput(buffer)
+    mupdf.pdf_write_snapshot(pymupdf._as_pdf_document(doc), out)
+    out.fz_close_output()
+    return pymupdf.JM_BinFromBuffer(buffer)
 
 
 class PdfDoc:
@@ -91,9 +102,12 @@ class PdfDoc:
         return bool(self._redo)
 
     def _snapshot(self) -> tuple[int, bytes]:
-        # KEEP: an encrypted file stays encrypted in the snapshot, and so in every later save
-        # shortcut: full-file copies (20 of them), fine up to about 100 MB, switch to incremental saves if big scans make undo slow
-        return self._rev, self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP)
+        # shortcut: 20 whole-file copies in memory, and after an undo a copy also holds the replaced versions of
+        # changed objects (a save drops them); fine up to about 100 MB, keep only the changes if big scans use too much
+        try:
+            return self._rev, _write_snapshot(self.doc)
+        except Exception:  # damaged or new document: write it all. KEEP: a protected file stays protected
+            return self._rev, self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP)
 
     def copy_doc(self) -> pymupdf.Document:
         """An independent, readable copy of the document as it is now, for work in a thread: the screen never

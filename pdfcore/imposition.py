@@ -35,14 +35,22 @@ def impose(doc, pages, sheet, per_sheet=1, scale="fit", percent=100, booklet=Fal
     paper = (min(w, h), max(w, h))
     # show_pdf_page ignores a source page's /Rotate and crops wrongly on rotated pages (PyMuPDF 1.28), so
     # draw from a copy with /Rotate cleared and turn each page upright with rotate= instead.
-    src, turn = pymupdf.open("pdf", doc.tobytes()), {}
+    wanted = sorted({p for p in pages if p >= 0})
+    if doc.get_ocgs() or doc.is_form_pdf:  # layer settings and the form belong to the whole document
+        src, at = pymupdf.open("pdf", doc.tobytes()), {p: p for p in wanted}
+    else:  # only the pages needed: copying a big document for one sheet is slow
+        # shortcut: document-wide colour settings (output intent) are not carried over, copy them if colours ever print differently
+        src, at = pymupdf.open(), {p: i for i, p in enumerate(wanted)}
+        for p, i in at.items():
+            src.insert_pdf(doc, from_page=p, to_page=p, links=False, final=i == len(wanted) - 1)
+    turn = {}
     for page in src:  # show_pdf_page copies page content only: burn the marks in, but not redactions still waiting
         for a in list(page.annots(types=[pymupdf.PDF_ANNOT_REDACT])):
             page.delete_annot(a)
     src.bake()
-    for p in set(pages):
-        turn[p] = (360 - src[p].rotation) % 360
-        src[p].set_rotation(0)
+    for p in wanted:
+        turn[p] = (360 - src[at[p]].rotation) % 360
+        src[at[p]].set_rotation(0)
     out = pymupdf.open()
     for side in sides:
         if follow_page and not booklet:
@@ -65,5 +73,5 @@ def impose(doc, pages, sheet, per_sheet=1, scale="fit", percent=100, booklet=Fal
             x0 = c * cw + {"left": 0, "center": (cw - pw * s) / 2, "right": cw - pw * s}[ax]
             y0 = r * ch + {"top": 0, "middle": (ch - ph * s) / 2, "bottom": ch - ph * s}[ay]
             # shortcut: at actual size or a custom percent a page bigger than its cell overlaps its neighbours; clip when needed
-            sheet_page.show_pdf_page(pymupdf.Rect(x0, y0, x0 + pw * s, y0 + ph * s), src, page_no, rotate=turn[page_no])
+            sheet_page.show_pdf_page(pymupdf.Rect(x0, y0, x0 + pw * s, y0 + ph * s), src, at[page_no], rotate=turn[page_no])
     return out

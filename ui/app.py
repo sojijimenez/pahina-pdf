@@ -8,11 +8,11 @@ from pathlib import Path
 import pymupdf
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QSettings, Qt, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QAction, QActionGroup, QColor, QFont, QGuiApplication, QFontDatabase, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-    QSpinBox,
+    QPushButton, QSpinBox,
     QHBoxLayout, QSplitter, QTabBar, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -22,27 +22,36 @@ from pdfcore.pageops import (
 )
 from pdfcore.convert import ConvertError, word_to_pdf
 from pdfcore.pagerange import parse_ranges
+from pdfcore.pictures import is_picture
+from pdfcore.locked import save_locked_copy
 from pdfcore.document import NeedsPassword, OpenError, PdfDoc, PdfError, SaveError, WrongPassword
 from ui import theme, updatecheck
 from ui.findbar import FindBar, FolderSearchDialog
+from pdfcore.marks import add_legend, ticks_used
 from ui.markbar import MarkBar, StampMenu
 from ui.printing import PrintDialog
-from ui.pagedialogs import InsertDialog, MergeDialog, ReplaceDialog, SplitDialog
+from ui.signatures import SignatureMenu, SignatureTool
+from ui.pagedialogs import (
+    PICK_COMBINE, CombineDialog, InsertDialog, ReplaceDialog, SplitDialog, dropped_files,
+)
 from ui.pageview import PageView
 from ui.textselect import TextSelectTool
 from ui.thumbs import ThumbPanel
 from ui.tooldialogs import (
-    CompressDialog, ConvertDialog, OcrDialog, PicturesDialog, RedactTextDialog, WatermarkDialog,
+    CompressDialog, ConvertDialog, OcrDialog, RedactTextDialog, WatermarkDialog,
 )
 from ui.worker import run_in_thread
 from ui.tools import (
-    BoxTool, CalloutTool, CheckTool, CrossTool, DateTool, HandTool, RedactTool, SelectTool, ShapeTool, StampTool,
+    BoxTool, CalloutTool, CheckTool, CrossTool, DateTool, HandTool, MarkupTool, PenTool, RedactTool, SelectTool, ShapeTool, StampTool,
     TypewriterTool,
 )
 
 APP = "Pahina PDF"
-VERSION = "1.1.4"
+BRAND = f"{APP} by sojicreates"
+DISCLAIMER = "A personal project, not an official tool of COA."
+VERSION = "1.2.0"
 RECENT_MAX = 15
+START_RECENT = 6
 PASSWORD_TRIES = 3
 ZOOMS = ["Fit page", "Fit width", "Actual size"] + [f"{p}%" for p in (10, 25, 50, 75, 100, 125, 150, 200, 300, 400, 800)]
 
@@ -290,14 +299,69 @@ class DocTab(QWidget):
             self.refresh()
 
 
+class StartScreen(QWidget):
+    """What shows with no file open: the three ways in, and the files opened lately."""
+
+    def __init__(self, window):
+        super().__init__()
+        self.window_ = window
+        column = QVBoxLayout(self)
+        column.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        column.addStretch(1)
+
+        def label(text, style=""):
+            w = QLabel(text)
+            w.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            w.setStyleSheet(style)
+            column.addWidget(w)
+            return w
+
+        label(BRAND, f"font-size: 22pt; font-weight: bold; color: {theme.NAVY};")
+        column.addSpacing(16)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        for text, slot in (("Open a PDF…", window.open_dialog), ("Combine files…", lambda: window.combine()),
+                           ("Pictures to PDF…", lambda: window.combine())):
+            b = QPushButton(text)
+            b.setMinimumSize(170, 48)
+            b.clicked.connect(lambda _=False, f=slot: f())
+            row.addWidget(b)
+        row.addStretch(1)
+        column.addLayout(row)
+        column.addSpacing(16)
+        self.recent_title = label("Recent files", f"font-weight: bold; color: {theme.NAVY};")
+        self.recent_box = QVBoxLayout()
+        column.addLayout(self.recent_box)
+        column.addStretch(2)
+        label(DISCLAIMER, f"color: {theme.SLATE};")
+
+    def show_recent(self, files):
+        while self.recent_box.count():
+            old = self.recent_box.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        self.recent_title.setVisible(bool(files))
+        for path in files[:START_RECENT]:
+            b = QToolButton()
+            b.setText(os.path.basename(path).replace("&", "&&"))
+            b.setToolTip(path)
+            b.clicked.connect(lambda _=False, f=path: self.window_.open_file(f))
+            self.recent_box.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def texts(self) -> list[str]:
+        return [w.text() for w in self.findChildren(QLabel)]
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(APP)
+        self.setWindowTitle(BRAND)
         self.setAcceptDrops(True)
         # Ini format on purpose: tests redirect it to a temp folder, and it never touches the registry.
         self._settings = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "PahinaPDF", "PahinaPDF")
         self.find_bar = FindBar(self)
+        self.combine_window = None  # the Combine files window while it is up
+        self._arriving: list[str] = []  # pictures handed over one by one, waiting to go in it together
         self.folder_search = None
         self.tabs = QTabWidget()
         self.tabs.setMovable(True)
@@ -307,17 +371,11 @@ class MainWindow(QMainWindow):
         column = QVBoxLayout(central)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
+        self.start = StartScreen(self)
+        column.addWidget(self.start)
         column.addWidget(self.tabs)
         column.addWidget(self.find_bar)
         self.setCentralWidget(central)
-        self.page_label, self.zoom_label = QLabel(), QLabel()
-        self.page_edit = QLineEdit()  # type a page number and press Enter to go there
-        self.page_edit.setFixedWidth(48)
-        self.page_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.page_edit.returnPressed.connect(self._page_typed)
-        self.statusBar().addPermanentWidget(self.page_edit)
-        self.statusBar().addPermanentWidget(self.page_label)
-        self.statusBar().addPermanentWidget(self.zoom_label)
         self._build_menus_and_toolbar()
         self._sync()
         avail = QGuiApplication.primaryScreen().availableGeometry()  # never bigger than a small screen
@@ -333,7 +391,7 @@ class MainWindow(QMainWindow):
             a.setShortcut(shortcut)
         a.setCheckable(checkable)
         a.triggered.connect(slot)
-        (menu or self.menu_file).addAction(a)
+        menu.addAction(a)
         return a
 
     def _on_tab(self, fn):
@@ -345,193 +403,280 @@ class MainWindow(QMainWindow):
         return run
 
     def _build_menus_and_toolbar(self):
+        """Five groups, the same names in the menu bar and on the tabs under it; what is about the view is on the bottom bar."""
         mb = self.menuBar()
-        self.menu_file, self.menu_edit, self.menu_view = mb.addMenu("&File"), mb.addMenu("&Edit"), mb.addMenu("&View")
-        self.menu_pages, self.menu_tools, self.menu_help = mb.addMenu("&Pages"), mb.addMenu("&Tools"), mb.addMenu("&Help")
+        self.menu_home, self.menu_markup, self.menu_pages, self.menu_convert, self.menu_redact = (
+            mb.addMenu(name) for name in ("&Home", "&Mark up and sign", "&Pages", "&Convert", "&Redact"))
         S, K = QKeySequence.StandardKey, QKeySequence
+        self._build_tool_actions()
 
-        self.act_open = self._act("&Open…", self.open_dialog, S.Open, "")
-        self.menu_recent = self.menu_file.addMenu("Open &Recent")
+        home = self.menu_home
+        self.act_open = self._act("&Open…", self.open_dialog, S.Open, "\uE838", menu=home)
+        self.menu_recent = home.addMenu("Open &Recent")
         self.menu_recent.aboutToShow.connect(self._fill_recent)
-        self.menu_file.addSeparator()
-        self.act_save = self._act("&Save", self._on_tab(self.save), S.Save, "")
-        self.act_save_as = self._act("Save &As…", self._on_tab(self.save_as), S.SaveAs)
-        self.act_close = self._act("&Close", lambda: self.close_tab(self.tabs.currentIndex()), S.Close)
-        self.menu_file.addSeparator()
-        self.act_print = self._act("&Print…", self._on_tab(lambda t: PrintDialog(t).exec()), S.Print, "\uE749")
-        self.menu_file.addSeparator()
-        self.act_exit = self._act("E&xit", self.close, K("Ctrl+Q"))
-
-        self.act_undo = self._act("&Undo", self._on_tab(lambda t: t.undo()), S.Undo, "", menu=self.menu_edit)
-        self.act_redo = self._act("&Redo", self._on_tab(lambda t: t.redo()), K("Ctrl+Y"), "", menu=self.menu_edit)
-
-        self.menu_edit.addSeparator()
-        self.act_copy = self._act("&Copy text", self._on_tab(lambda t: t.copy_selection()), S.Copy, menu=self.menu_edit)
-        self.act_find = self._act("&Find…", self.find_bar.open_bar, S.Find, menu=self.menu_edit)
-        self.act_find_next = self._act("Find &next", self.find_bar.next, S.FindNext, menu=self.menu_edit)
-        self.act_find_prev = self._act("Find pre&vious", self.find_bar.prev, S.FindPrevious, menu=self.menu_edit)
-        self.act_redact_sel = self._act("&Redact selected text", self._on_tab(lambda t: t.redact_selection()), menu=self.menu_edit)
-        self.act_find_folder = self._act("Find in a f&older…", self.open_folder_search, K("Ctrl+Shift+F"), menu=self.menu_edit)
-
-        v = self.menu_view
-        self.act_zoom_in = self._act("Zoom &in", self._on_tab(lambda t: t.view.zoom_by(1.25)), S.ZoomIn, "", menu=v)
-        self.act_zoom_out = self._act("Zoom &out", self._on_tab(lambda t: t.view.zoom_by(0.8)), S.ZoomOut, "", menu=v)
-        self._act("Fit &page", self._on_tab(lambda t: t.view.zoom_mode("page")), K("Ctrl+0"), menu=v)
-        self._act("Fit &width", self._on_tab(lambda t: t.view.zoom_mode("width")), K("Ctrl+2"), menu=v)
-        self._act("&Actual size", self._on_tab(lambda t: t.view.zoom_mode("actual")), K("Ctrl+1"), menu=v)
-        v.addSeparator()
-        group = QActionGroup(self)
-        self.layout_actions = {}
-        for name, text in (("single", "&Single page"), ("continuous", "&Continuous"), ("two", "&Two pages")):
-            a = self._act(text, self._on_tab(lambda t, n=name: t.view.set_layout(n)), checkable=True, menu=v)
-            group.addAction(a)
-            self.layout_actions[name] = a
-        self.layout_actions["continuous"].setChecked(True)
-        v.addSeparator()
-        self._act("Rotate view &left", self._on_tab(lambda t: t.view.rotate_view(-90)), K("Ctrl+Shift+-"), menu=v)
-        self.act_rotate_view = self._act("Rotate view &right", self._on_tab(lambda t: t.view.rotate_view(90)),
-                                         K("Ctrl+Shift++"), "", menu=v)
-        self.act_thumbs = self._act("&Thumbnails", self._toggle_thumbs, K("F4"), checkable=True, menu=v)
-        self.act_thumbs.setChecked(True)
-        v.addSeparator()
-        self.act_first = self._act("&First page", self._on_tab(lambda t: t.view.goto(0)), K("Home"), menu=v)
-        self.act_prev = self._act("&Previous page", self._on_tab(lambda t: t.view.goto(t.view.current_page() - 1)),
-                                  K("PgUp"), "", menu=v)
-        self.act_next = self._act("&Next page", self._on_tab(lambda t: t.view.goto(t.view.current_page() + 1)),
-                                  K("PgDown"), "", menu=v)
-        self.act_last = self._act("&Last page", self._on_tab(lambda t: t.view.goto(t.view.page_count - 1)), K("End"), menu=v)
-
-        self._act("Check for &updates...", lambda: self._check_updates(manual=True), menu=self.menu_help)
+        self.act_save = self._act("&Save", self._on_tab(self.save), S.Save, "\uE74E", menu=home)
+        self.act_save_as = self._act("Save &As…", self._on_tab(self.save_as), S.SaveAs, menu=home)
+        self.act_locked = self._act("Save a &locked copy…", self._on_tab(self.save_locked), menu=home)
+        self.act_print = self._act("&Print…", self._on_tab(lambda t: PrintDialog(t).exec()), S.Print, "\uE749", menu=home)
+        self.act_close = self._act("&Close", lambda: self.close_tab(self.tabs.currentIndex()), S.Close, menu=home)
+        home.addSeparator()
+        self.act_undo = self._act("&Undo", self._on_tab(lambda t: t.undo()), S.Undo, "\uE7A7", menu=home)
+        self.act_redo = self._act("&Redo", self._on_tab(lambda t: t.redo()), K("Ctrl+Y"), "\uE7A6", menu=home)
+        home.addSeparator()
+        home.addAction(self.tool_actions["select"])
+        home.addAction(self.tool_actions["hand"])
+        home.addSeparator()
+        self.act_copy = self._act("&Copy text", self._on_tab(lambda t: t.copy_selection()), S.Copy, menu=home)
+        self.act_find = self._act("&Find…", self.find_bar.open_bar, S.Find, "\uE721", menu=home)
+        self.act_find_next = self._act("Find &next", self.find_bar.next, S.FindNext, menu=home)
+        self.act_find_prev = self._act("Find pre&vious", self.find_bar.prev, S.FindPrevious, menu=home)
+        self.act_find_folder = self._act("Find in a f&older…", self.open_folder_search, K("Ctrl+Shift+F"), "\uE8B7", menu=home)
+        home.addSeparator()
+        help_menu = home.addMenu("He&lp")
+        self._act("Check for &updates...", lambda: self._check_updates(manual=True), menu=help_menu)
         self.act_auto_update = self._act("Check for updates when the program &starts", self._set_auto_update,
-                                         checkable=True, menu=self.menu_help)
+                                         checkable=True, menu=help_menu)
         self.act_auto_update.setChecked(self._settings.value("check_for_updates", True, type=bool))
-        self._act("&About Pahina PDF", self.about, menu=self.menu_help)
+        self._act("&About Pahina PDF", self.about, menu=help_menu)
+        self.act_exit = self._act("E&xit", self.close, K("Ctrl+Q"), menu=home)
 
-        tm = self.menu_tools
-        self.tool_menu_actions = {}
+        mark = self.menu_markup
+        t = self.tool_actions
+        for group in (("highlight", "underline", "strikeout", "pen"), ("typewriter", "box", "callout")):
+            for kind in group:
+                mark.addAction(t[kind])
+            mark.addSeparator()
+        for a in (self.act_shapes, t["check"], t["cross"], self.act_legend, t["date"], self.act_stamps, self.act_signature):
+            mark.addAction(a)
 
-        def tool_dialog(name, text, cls, *args, menu=tm):
-            a = menu.addAction(text, self._on_tab(lambda t: cls(t, *args).exec()))
-            self.tool_menu_actions[name] = a
+        self.page_actions, self.tool_menu_actions = {}, {}
+        self._page_menus = []
+
+        def tool_dialog(menu, name, text, glyph, cls, *args):
+            a = self.tool_menu_actions[name] = self._act(text, self._on_tab(lambda t: cls(t, *args).exec()), glyph=glyph, menu=menu)
             return a
 
-        tool_dialog("watermark", "&Watermark…", WatermarkDialog)
-        tool_dialog("mark_text", "&Mark text for redaction…", RedactTextDialog)
-        redaction_end = tm.addSeparator()  # "Apply redactions" is made with the toolbar and put before this
-        tool_dialog("compress", "&Compress…", CompressDialog)
-        convert = tm.addMenu("Convert PDF &to")
-        for kind, text in (("word", "&Word"), ("excel", "&Excel"), ("images", "&Pictures"), ("text", "&Text")):
-            tool_dialog("convert_" + kind, text + "…", ConvertDialog, kind, menu=convert)
-        tm.addSeparator()
-        self.tool_menu_actions["pictures"] = tm.addAction("Make PDF from &pictures…", lambda: PicturesDialog(self).exec())
-        self.tool_menu_actions["from_word"] = tm.addAction("Make PDF from a W&ord file…", self.make_pdf_from_word)
-        tm.addSeparator()
-        tool_dialog("ocr", "&OCR (make searchable)…", OcrDialog)
+        def page_action(menu, name, text, glyph=None):
+            self.page_actions[name] = self._act(text, self._on_tab(lambda t, n=name: t.page_action(n, t.thumbs.selected())),
+                                                glyph=glyph, menu=menu)
+
+        def submenu(menu, text, short, glyph):
+            sub = menu.addMenu(text)
+            sub.menuAction().setIcon(glyph_icon(glyph))
+            sub.menuAction().setIconText(short)
+            self._page_menus.append(sub.menuAction())
+            return sub
 
         pm = self.menu_pages
-        self.page_actions = {}
+        self.act_merge = self._act("&Combine files…", lambda: self.combine(), glyph="\uE8F4", menu=pm)
+        self.act_split = self._act("&Split this file…", self._on_tab(self.split_tab), glyph="\uE8C6", menu=pm)
+        insert = submenu(pm, "&Insert", "Insert", "\uE710")
+        page_action(insert, "insert_file", "&Insert pages from a file…")
+        page_action(insert, "insert_blank_before", "Insert a blank page &before")
+        page_action(insert, "insert_blank_after", "Insert a blank page &after")
+        page_action(pm, "replace_file", "&Replace pages with pages from a file…", "\uE8AB")
+        page_action(pm, "extract", "&Extract selected pages to a new file…", "\uE8A7")
+        delete = submenu(pm, "&Delete", "Delete", "\uE74D")
+        page_action(delete, "delete", "&Delete selected pages")
+        page_action(delete, "delete_by_number", "Delete pages by &number…")
+        rotate = submenu(pm, "R&otate pages", "Rotate pages", "\uE7AD")
         for label, prefix in (("Rotate &selected pages", "rotate_"), ("Rotate &all pages", "rotate_all_")):
-            sub = pm.addMenu(label)
+            sub = rotate.addMenu(label)
             for name, text in (("left", "Left"), ("right", "Right"), ("180", "180°")):
-                self.page_actions[prefix + name] = sub.addAction(
-                    text, self._on_tab(lambda t, n=prefix + name: t.page_action(n, t.thumbs.selected())))
-        pm.addSeparator()
-        for entry in (("delete", "&Delete selected pages"), ("delete_by_number", "Delete pages by &number…"),
-                      ("extract", "&Extract selected pages to a new file…"), None,
-                      ("insert_file", "&Insert pages from a file…"), ("insert_blank_before", "Insert a blank page &before"),
-                      ("insert_blank_after", "Insert a blank page &after"), ("replace_file", "&Replace pages with pages from a file…")):
-            if entry is None:
-                pm.addSeparator()
-            else:
-                name, text = entry
-                self.page_actions[name] = pm.addAction(text, self._on_tab(lambda t, n=name: t.page_action(n, t.thumbs.selected())))
-        pm.addSeparator()
-        self.act_merge = self._act("&Merge files…", self.open_merge, menu=pm)
-        self.act_split = self._act("&Split this file…", self._on_tab(self.split_tab), menu=pm)
+                page_action(sub, prefix + name, text)
+        tool_dialog(pm, "watermark", "&Watermark…", "\uE790", WatermarkDialog)
 
-        tb = self.toolbar = QToolBar("Main")
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.addToolBar(tb)
-        for a in (self.act_open, self.act_save, self.act_print, None, self.act_undo, self.act_redo, None, self.act_prev):
-            tb.addSeparator() if a is None else tb.addAction(a)
-        self.page_box = QSpinBox()
-        self.page_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)  # the arrows are beside it
-        self.page_box.setFixedWidth(56)
-        self.page_box.setMinimum(1)
-        self.page_box.setKeyboardTracking(False)
-        self.page_box.valueChanged.connect(lambda n: self._on_tab(lambda t: t.view.goto(n - 1))())
-        tb.addWidget(self.page_box)
-        self.page_total = QLabel(" / 0 ")
-        tb.addWidget(self.page_total)
-        for a in (self.act_next, None, self.act_zoom_out):
-            tb.addSeparator() if a is None else tb.addAction(a)
-        self.zoom_box = QComboBox()
-        self.zoom_box.setEditable(True)
-        self.zoom_box.addItems(ZOOMS)
-        self.zoom_box.setMinimumWidth(110)
-        self.zoom_box.lineEdit().editingFinished.connect(self._zoom_typed)
-        self.zoom_box.activated.connect(lambda _: self._zoom_typed())
-        tb.addWidget(self.zoom_box)
-        tb.addAction(self.act_zoom_in)
-        tb.addSeparator()
-        tb.addAction(self.act_rotate_view)
-        self._build_tool_bar()
-        self.menu_tools.insertAction(redaction_end, self.act_apply_redactions)
+        cm = self.menu_convert
+        self.tool_menu_actions["pictures"] = self._act("&Pictures to PDF…", lambda: self.combine(), glyph="\uE8B9", menu=cm)
+        self.tool_menu_actions["from_word"] = self._act("W&ord to PDF…", lambda: self.make_pdf_from_word(), glyph="\uE8A5", menu=cm)
+        cm.addSeparator()
+        for kind, text, glyph in (("word", "PDF to &Word", "\uE8E5"), ("excel", "PDF to &Excel", "\uE80A"),
+                                  ("images", "PDF to P&ictures", "\uEB9F"), ("text", "PDF to &Text", "\uE8C4")):
+            tool_dialog(cm, "convert_" + kind, text + "…", glyph, ConvertDialog, kind)
+        cm.addSeparator()
+        tool_dialog(cm, "ocr", "Make &searchable (OCR)…", "\uE8FE", OcrDialog)
+        tool_dialog(cm, "compress", "&Compress…", "\uE73F", CompressDialog)
 
-    def _build_tool_bar(self):
-        """Second row: Select, Hand | Typewriter, Text box, Callout | shapes | stamps | Check, Cross, Date | Redact."""
-        self.addToolBarBreak()
-        tb = self.tool_bar = QToolBar("Tools")
-        tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.addToolBar(tb)
+        rm = self.menu_redact
+        rm.addAction(t["redact"])
+        tool_dialog(rm, "mark_text", "&Mark text…", "\uE8C1", RedactTextDialog)
+        self.act_redact_sel = self._act("&Redact selected text", self._on_tab(lambda t: t.redact_selection()), glyph="\uE75C", menu=rm)
+        rm.addSeparator()
+        rm.addAction(self.act_apply_redactions)
+
+        for action, short in ((self.act_open, "Open"), (self.act_print, "Print"), (self.act_find, "Find"),
+                              (self.act_find_folder, "Find in a folder"), (self.act_merge, "Combine files"), (self.act_split, "Split"),
+                              (self.page_actions["replace_file"], "Replace"), (self.page_actions["extract"], "Extract"),
+                              (self.tool_menu_actions["mark_text"], "Mark text"), (self.act_redact_sel, "Redact selected text"),
+                              (self.tool_menu_actions["ocr"], "Make searchable (OCR)")):
+            action.setIconText(short)
+
+        self._build_ribbon()
+        self._build_bottom_bar()
+        self.mark_bar = MarkBar(settings=self._settings)
+        self.mark_bar.changed.connect(self._mark_style_changed)
+        self.mark_bar.tick_picked.connect(self._tick_picked)
+        self.addToolBarBreak()  # its own row, so the tick mark's meaning box is not pushed off a laptop screen
+        self.addToolBar(self.mark_bar)
+
+    def _build_tool_actions(self):
         self.tool_group, self.tool_actions = QActionGroup(self), {}
 
-        def tool(kind, text, glyph, make, keep=True):
+        def tool(kind, text, tip, glyph, make, keep=True):
             a = QAction(glyph_icon(glyph), text, self)
-            a.setToolTip(text)
+            a.setToolTip(tip)
             a.setCheckable(True)
             a.triggered.connect(lambda _=False: self.use_tool(kind, make, keep))
             self.tool_group.addAction(a)
             self.tool_actions[kind] = a
-            tb.addAction(a)
 
-        tool("select", "Select: click a mark to move, resize or edit it; drag over text, then Ctrl+C to copy", "\uE8B0", SelectTool)
-        tool("hand", "Hand: drag to scroll", "\uE7C9", HandTool)
-        tb.addSeparator()
-        tool("typewriter", "Typewriter: click and type", "\uE8D2", TypewriterTool)
-        tool("box", "Text box: drag a box, then type", "\uE8A1", BoxTool)
-        tool("callout", "Callout: drag a box, click what it points at, then type", "\uE8BD", CalloutTool)
-        tb.addSeparator()
+        tool("select", "Select", "Select: click a mark to move, resize or edit it; drag over text, then Ctrl+C to copy", "\uE8B0", SelectTool)
+        tool("hand", "Hand", "Hand: drag to scroll", "\uE7C9", HandTool)
+        for kind, text, tip, glyph in (("highlight", "Highlight", "Highlight: drag over text (on a scan, drag a box). Esc stops", "\uE7E6"),
+                                       ("underline", "Underline", "Underline: drag over text. Esc stops", "\uE8DC"),
+                                       ("strikeout", "Strikeout", "Strikeout: drag over text. Esc stops", "\uEDE0")):
+            tool(kind, text, tip, glyph, lambda tab, k=kind: MarkupTool(tab, k))
+        tool("pen", "Pen", "Pen: draw freely. Esc stops", "\uED63", PenTool)
+        tool("typewriter", "Type text", "Type text: click and type", "\uE8D2", TypewriterTool)
+        tool("box", "Text box", "Text box: drag a box, then type", "\uE8A1", BoxTool)
+        tool("callout", "Callout", "Callout: drag a box, click what it points at, then type", "\uE8BD", CalloutTool)
+        tool("check", "Tick mark", "Tick mark: click to place one; pick which, its size and meaning above. Esc stops", "\uE73E", CheckTool)
+        tool("cross", "Cross", "Cross: click to place one. Esc stops", "\uE711", CrossTool)
+        tool("date", "Date", "Today's date", "\uE787", DateTool)
+        tool("redact", "Mark an area", "Redact: drag over what to hide (nothing is removed until you apply)", "\uE8A8", RedactTool)
+
         self.shape_menu = QMenu(self)
         for name, label in (("rect", "Rectangle"), ("ellipse", "Circle"), ("line", "Line"), ("arrow", "Arrow"), ("cloud", "Cloud")):
             self.shape_menu.addAction(label, lambda n=name: self.use_tool("shape", lambda tab: ShapeTool(tab, n), keep=False))
-        self.act_shapes = self._menu_button("Shapes: rectangle, circle, line, arrow, cloud", "\uE739", self.shape_menu)
+        self.act_shapes = self._menu_button("Shapes", "Shapes: rectangle, circle, line, arrow, cloud", "\uE739", self.shape_menu)
         self.stamp_menu = StampMenu(self._settings, lambda s: self.use_tool("stamp", lambda tab: StampTool(tab, s), keep=False), self)
-        self.act_stamps = self._menu_button("Stamps", "\uE7C1", self.stamp_menu)
-        tb.addSeparator()
-        tool("check", "Check mark", "\uE73E", CheckTool)
-        tool("cross", "Cross", "\uE711", CrossTool)
-        tool("date", "Today's date", "\uE787", DateTool)
-        tb.addSeparator()
-        tool("redact", "Redact: drag over what to hide (nothing is removed until you apply)", "\uE8A8", RedactTool)
+        self.act_stamps = self._menu_button("Stamps", "Stamps", "\uE7C1", self.stamp_menu)
+        self.signature_menu = SignatureMenu(self._settings, lambda path: self.use_tool("signature", lambda tab: SignatureTool(tab, path), keep=False),
+                                            self._signatures_changed, self)
+        self.act_signature = self._menu_button("Signature", "Signature: from a picture or drawn", "\uEE56", self.signature_menu)
+        self.act_legend = QAction(glyph_icon("\uE8FD"), "Tick mark legend", self)
+        self.act_legend.setToolTip("Legend: list the tick marks used in this file, with their meanings, on this page")
+        self.act_legend.triggered.connect(self.place_legend)
         self.act_apply_redactions = QAction(glyph_icon("\uE73D"), "Apply redactions", self)
         self.act_apply_redactions.setToolTip("Apply redactions: remove what the redaction marks cover, for good")
         self.act_apply_redactions.triggered.connect(self.apply_redactions)
-        tb.addAction(self.act_apply_redactions)
-        self.mark_bar = MarkBar()
-        self.mark_bar.changed.connect(self._mark_style_changed)
-        self.addToolBar(self.mark_bar)
 
-    def _menu_button(self, tip, glyph, menu) -> QAction:
-        a = QAction(glyph_icon(glyph), tip, self)
+    def _menu_button(self, text, tip, glyph, menu) -> QAction:
+        a = QAction(glyph_icon(glyph), text, self)
         a.setToolTip(tip)
         a.setCheckable(True)
         a.setMenu(menu)
-        self.tool_bar.addAction(a)
-        self.tool_bar.widgetForAction(a).setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         return a
+
+    def _build_ribbon(self):
+        self.ribbon = QTabWidget()
+        self.ribbon.setObjectName("ribbon")
+        self.ribbon.setDocumentMode(True)
+        home = [self.act_open, self.act_save, self.act_print, None, self.act_undo, self.act_redo, None, self.tool_actions["select"],
+                self.tool_actions["hand"], None, self.act_find, self.act_find_folder]
+        for menu in (self.menu_home, self.menu_markup, self.menu_pages, self.menu_convert, self.menu_redact):
+            page = QToolBar()
+            page.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            for a in home if menu is self.menu_home else menu.actions():
+                if a is None or a.isSeparator():
+                    page.addSeparator()
+                    continue
+                page.addAction(a)
+                if a.menu() is not None:
+                    page.widgetForAction(a).setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            self.ribbon.addTab(page, menu.title().replace("&", ""))
+        holder = QToolBar("Ribbon")
+        holder.setObjectName("ribbonHolder")
+        holder.setMovable(False)
+        holder.toggleViewAction().setEnabled(False)  # right-click must not be able to hide the commands
+        holder.addWidget(self.ribbon)
+        self.addToolBar(holder)
+
+    def _build_bottom_bar(self):
+        """Page, zoom and view: always there, once."""
+        def view(text, slot, shortcut=None, glyph=None, checkable=False):
+            a = QAction(text, self)
+            if glyph:
+                a.setIcon(glyph_icon(glyph))
+            if shortcut:
+                a.setShortcut(shortcut)
+            a.setCheckable(checkable)
+            a.triggered.connect(slot)
+            self.addAction(a)  # so the shortcut works from anywhere in the window
+            self.bottom_actions.append(a)
+            return a
+
+        S, K = QKeySequence.StandardKey, QKeySequence
+        self.bottom_actions = []
+        self.act_thumbs = view("&Thumbnails", self._toggle_thumbs, K("F4"), "\uE8A9", checkable=True)
+        self.act_thumbs.setChecked(True)
+        self.act_first = view("&First page", self._on_tab(lambda t: t.view.goto(0)), K("Home"))
+        self.act_prev = view("&Previous page", self._on_tab(lambda t: t.view.goto(t.view.current_page() - 1)), K("PgUp"), "\uE76B")
+        self.act_next = view("&Next page", self._on_tab(lambda t: t.view.goto(t.view.current_page() + 1)), K("PgDown"), "\uE76C")
+        self.act_last = view("&Last page", self._on_tab(lambda t: t.view.goto(t.view.page_count - 1)), K("End"))
+        self.act_zoom_out = view("Zoom &out", self._on_tab(lambda t: t.view.zoom_by(0.8)), S.ZoomOut, "\uE71F")
+        self.act_zoom_in = view("Zoom &in", self._on_tab(lambda t: t.view.zoom_by(1.25)), S.ZoomIn, "\uE8A3")
+        self.fit_actions = [view(text, self._on_tab(lambda t, m=mode: t.view.zoom_mode(m)), K(key))
+                            for text, mode, key in (("Fit page", "page", "Ctrl+0"), ("Fit width", "width", "Ctrl+2"),
+                                                    ("&Actual size", "actual", "Ctrl+1"))]
+        group = QActionGroup(self)
+        self.layout_actions = {}
+        for name, text in (("single", "&Single page"), ("continuous", "&Continuous"), ("two", "&Two pages")):
+            a = self.layout_actions[name] = view(text, self._on_tab(lambda t, n=name: t.view.set_layout(n)), checkable=True)
+            group.addAction(a)
+        self.layout_actions["continuous"].setChecked(True)
+        left = view("Turn view left", self._on_tab(lambda t: t.view.rotate_view(-90)), K("Ctrl+Shift+-"))
+        left.setIconText("⟲")
+        self.act_rotate_view = view("Turn view right", self._on_tab(lambda t: t.view.rotate_view(90)), K("Ctrl+Shift++"))
+        self.act_rotate_view.setIconText("⟳")
+
+        bar = self.statusBar()
+
+        def button(action):
+            b = QToolButton()
+            b.setDefaultAction(action)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            bar.addPermanentWidget(b)
+
+        button(self.act_thumbs)
+        button(self.act_prev)
+        self.page_box = QSpinBox()  # type a page number and press Enter to go there
+        self.page_box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)  # the arrows are beside it
+        self.page_box.setFixedWidth(56)
+        self.page_box.setMinimum(1)
+        self.page_box.setKeyboardTracking(False)
+        self.page_box.setToolTip("Page number")
+        self.page_box.valueChanged.connect(lambda n: self._on_tab(lambda t: t.view.goto(n - 1))())
+        bar.addPermanentWidget(self.page_box)
+        self.page_total = QLabel(" / 0 ")
+        bar.addPermanentWidget(self.page_total)
+        button(self.act_next)
+        button(self.act_zoom_out)
+        self.zoom_box = QComboBox()
+        self.zoom_box.setEditable(True)
+        self.zoom_box.addItems(ZOOMS)
+        self.zoom_box.setMinimumWidth(96)
+        self.zoom_box.lineEdit().editingFinished.connect(self._zoom_typed)
+        self.zoom_box.activated.connect(lambda _: self._zoom_typed())
+        bar.addPermanentWidget(self.zoom_box)
+        button(self.act_zoom_in)
+        button(self.fit_actions[0])
+        button(self.fit_actions[1])
+        more = QMenu(self)
+        for a in (*self.layout_actions.values(), None, self.fit_actions[2], None, self.act_first, self.act_last):
+            more.addSeparator() if a is None else more.addAction(a)
+        layout = QToolButton()
+        layout.setText("Layout ▾")
+        layout.setToolTip("Page layout, actual size, first and last page")
+        layout.setMenu(more)
+        layout.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        layout.setStyleSheet("QToolButton::menu-indicator { image: none; }")
+        layout.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        bar.addPermanentWidget(layout)
+        button(left)
+        button(self.act_rotate_view)
+        self.footer = QLabel(f" {BRAND} ")
+        bar.addPermanentWidget(self.footer)
 
     def use_tool(self, kind, make, keep=True):
         """Switch the current tab to a tool. Tools with no settings are made once per tab and kept."""
@@ -543,6 +688,7 @@ class MainWindow(QMainWindow):
         else:
             tool = make(tab)
         tab.view.set_tool(tool)
+        tab.view.setFocus()  # so Esc (and Delete) go to the page, not the button just clicked
         self._sync_tool()
 
     def _sync_tool(self):
@@ -554,22 +700,64 @@ class MainWindow(QMainWindow):
             a.setEnabled(tab is not None)
         self.act_shapes.setChecked(kind == "shape")
         self.act_stamps.setChecked(kind == "stamp")
-        for a in (self.act_shapes, self.act_stamps, self.act_apply_redactions):
+        self.act_signature.setChecked(kind == "signature")
+        for a in (self.act_shapes, self.act_stamps, self.act_signature, self.act_apply_redactions, self.act_legend):
             a.setEnabled(tab is not None)
+
+    def _signatures_changed(self):
+        """A signature that was deleted must not stay ready to be placed."""
+        for i in range(self.tabs.count()):
+            tab = self.tabs.widget(i)
+            if getattr(tab.view.tool, "kind", None) == "signature" and not os.path.exists(tab.view.tool.stamp):
+                tab.view.set_tool(tab.select_tool)
+        self._sync_tool()
 
     def _sync_mark_bar(self):
         """Show the selected mark in the bar (or, with none selected, what new marks will get)."""
         tab = self.current_tab()
         tool = tab.view.tool if tab else None
+        kind = getattr(tool, "kind", None)
+        context = {"typewriter": "text", "date": "text", "box": "box", "callout": "box", "pen": "pen", "check": "tick", "cross": "tick",
+                   "highlight": "highlight", "underline": "underline", "strikeout": "strikeout"}.get(kind)
+        if kind == "shape":
+            context = "line" if tool.shape in ("line", "arrow") else "shape"
+        self.mark_bar.set_context(context)
+        if context == "tick":
+            self.mark_bar.show_tick(tool.symbol)
         self.mark_bar.show_style(tool.selected_style() if isinstance(tool, SelectTool) else None)
 
     def _mark_style_changed(self, changed: dict):
         tab = self.current_tab()
         tool = tab.view.tool if tab else None
         if tab is not None and tab.view.editor is not None:  # a text is being typed: the change is for it, and goes into the mark with the text
-            tab.view.editor.restyle(**changed)
+            tab.view.editor.restyle(**{k: v for k, v in changed.items() if k != "see_through"})
         elif hasattr(tool, "apply_style"):
             tool.apply_style(**changed)
+
+    def _tick_picked(self, symbol: str):
+        """Another tick was chosen in the bar: the cross has its own button, the rest belong to the check button."""
+        tab = self.current_tab()
+        if tab is None:
+            return
+        if symbol == "✗":
+            self.use_tool("cross", CrossTool)
+        else:
+            tab.tools.setdefault("check", CheckTool(tab)).symbol = symbol
+            self.use_tool("check", CheckTool)
+
+    def place_legend(self):
+        tab = self.current_tab()
+        if tab is None:
+            return
+        entries = [(symbol, color, self.mark_bar.meaning_for(symbol) or meaning) for symbol, color, meaning in ticks_used(tab.pdf.doc)]
+        if not entries:
+            QMessageBox.information(self, APP, "No tick marks in this file yet. Place some with the Tick mark button, then the legend can list them.")
+            return
+        page = tab.view.current_page()
+        tab.pdf.checkpoint()
+        xref = add_legend(tab.pdf.doc, page, (36, 36), entries).xref
+        tab.refresh()
+        tab.select_mark(page, xref)
 
     def apply_redactions(self):
         tab = self.current_tab()
@@ -588,12 +776,42 @@ class MainWindow(QMainWindow):
         return self.tabs.currentWidget()
 
     def open_dialog(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Open PDF", "", "PDF files (*.pdf);;All files (*)")
-        for f in files:
-            self.open_file(f)
+        files, _ = QFileDialog.getOpenFileNames(self, "Open", "", PICK_COMBINE + ";;All files (*)")
+        self.open_paths(files)
+
+    def open_paths(self, paths):
+        """Files chosen or dropped together. PDFs open as tabs; if there is a picture among them, all go in one Combine list."""
+        if any(is_picture(p) for p in paths):
+            self.combine(paths)
+        else:
+            for p in paths:
+                self.open_file(p)
+
+    def combine(self, paths=()):
+        """The Combine files window with these files in it (added to the one already up, if there is one)."""
+        if self.combine_window is not None:
+            self.combine_window.add_files(paths)
+            return
+        d = self.combine_window = CombineDialog(self, self.other_tabs(None))
+        try:
+            d.add_files(paths)
+            if d.exec() and d.merged is not None:
+                self.open_new(d.merged, d.merged_name, d.merged_folder)
+        finally:
+            self.combine_window = None
+            d.deleteLater()
+
+    def _combine_arriving(self):
+        paths, self._arriving = self._arriving, []
+        self.combine(paths)
 
     def open_file(self, path, page: int | None = None) -> DocTab | None:
         path = str(Path(path))
+        if is_picture(path):  # not a tab: several may be handed over one after another, so wait for them all
+            if not self._arriving:
+                QTimer.singleShot(0, self._combine_arriving)
+            self._arriving.append(path)
+            return None
         for i in range(self.tabs.count()):
             if os.path.normcase(self.tabs.widget(i).pdf.path or "") == os.path.normcase(path):
                 self.tabs.setCurrentIndex(i)
@@ -619,6 +837,7 @@ class MainWindow(QMainWindow):
         tab.changed.connect(self.find_bar.clear)  # the matches may no longer be where they were
         tab.view.pageChanged.connect(lambda _: self._sync_page())
         tab.view.zoomChanged.connect(lambda _: self._sync_zoom())
+        tab.thumbs.setVisible(self.act_thumbs.isChecked())
         index = self.tabs.addTab(tab, tab.title)
         self._add_close_button(tab)
         self.tabs.setCurrentIndex(index)
@@ -675,30 +894,54 @@ class MainWindow(QMainWindow):
                                   f"color: {theme.WHITE if i == self.tabs.currentIndex() else theme.NAVY}; }}"
                                   f"QToolButton:hover {{ background: {theme.RED}; color: {theme.WHITE}; }}")
 
+    def _ask_close(self, tab):
+        """Save, Discard or Cancel for a changed file."""
+        return QMessageBox.question(
+            self, APP, f"Save changes to {tab.title} before closing?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
+
+    def _remove_tab(self, tab):
+        if tab.pdf.path:
+            self._settings.setValue(self._page_key(tab.pdf.path), tab.view.current_page())
+            self._settings.sync()
+        self.tabs.removeTab(self.tabs.indexOf(tab))
+        tab.deleteLater()
+        self._sync()
+
     def close_tab(self, index: int) -> bool:
         tab = self.tabs.widget(index)
         if tab is None:
             return True
         tab.view.close_editor()  # what is being typed becomes part of the document first, so it is asked about and saved
         if tab.pdf.modified:
-            answer = QMessageBox.question(
-                self, APP, f"Save changes to {tab.title} before closing?",
-                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
+            answer = self._ask_close(tab)
             if answer == QMessageBox.StandardButton.Cancel or (
                     answer == QMessageBox.StandardButton.Save and not self.save(tab)):
                 return False
-        if tab.pdf.path:
-            self._settings.setValue(self._page_key(tab.pdf.path), tab.view.current_page())
-            self._settings.sync()
-        self.tabs.removeTab(index)
-        tab.deleteLater()
+        self._remove_tab(tab)
         return True
 
     def closeEvent(self, e):
-        for i in reversed(range(self.tabs.count())):
-            if not self.close_tab(i):
+        """Ask about every changed file first: Cancel on any of them leaves all of them open."""
+        tabs = [self.tabs.widget(i) for i in reversed(range(self.tabs.count()))]
+        to_save = []
+        for tab in tabs:
+            tab.view.close_editor()
+            if not tab.pdf.modified:
+                continue
+            self.tabs.setCurrentWidget(tab)
+            answer = self._ask_close(tab)
+            if answer == QMessageBox.StandardButton.Cancel:
                 e.ignore()
                 return
+            if answer == QMessageBox.StandardButton.Save:
+                to_save.append(tab)
+        for tab in to_save:
+            if not self.save(tab):
+                e.ignore()
+                return
+        for tab in tabs:
+            self._remove_tab(tab)
         e.accept()
 
     def save(self, tab=None) -> bool:
@@ -736,6 +979,26 @@ class MainWindow(QMainWindow):
         self._sync()
         return True
 
+    def save_locked(self, tab=None):
+        """A separate new file with the marks made part of the page. The open file is not touched."""
+        tab = tab or self.current_tab()
+        if tab is None:
+            return
+        tab.view.close_editor()
+        name = tab.pdf.path or os.path.join(tab.pdf.folder or "", tab.pdf.name or "document.pdf")
+        suggest = unique_path(os.path.splitext(name)[0] + " (locked).pdf")
+        path, _ = QFileDialog.getSaveFileName(self, "Save a locked copy", suggest, "PDF files (*.pdf)")
+        if not path:
+            return
+        path = path if path.lower().endswith(".pdf") else path + ".pdf"
+        try:
+            save_locked_copy(tab.pdf, path)
+        except SaveError as e:
+            QMessageBox.warning(self, APP, str(e))
+            return
+        self._say(f"Locked copy saved: {os.path.basename(path)}\n\nMarks, signatures and form fields are now part of the page. "
+                  "This stops casual changes; it does not prove who signed. Your open file was not changed.")
+
     def make_pdf_from_word(self, path: str | None = None):
         """Word file to PDF with Word (or LibreOffice), saved next to it."""
         if path is None:
@@ -753,11 +1016,6 @@ class MainWindow(QMainWindow):
                 return None
             doc = pymupdf.open(stream=Path(out).read_bytes(), filetype="pdf")
         return self.open_new(doc, os.path.splitext(os.path.basename(path))[0] + ".pdf", os.path.dirname(path))
-
-    def open_merge(self):
-        d = MergeDialog(self, self.other_tabs(None))
-        if d.exec() and d.merged is not None:
-            self.open_new(d.merged, d.merged_name, d.merged_folder)
 
     def open_folder_search(self):
         if self.folder_search is None:
@@ -816,9 +1074,15 @@ class MainWindow(QMainWindow):
         for i in range(self.tabs.count()):
             t = self.tabs.widget(i)
             self.tabs.setTabText(i, t.title + (" *" if t.pdf.modified else ""))
-        self.setWindowTitle(f"{tab.title}{' *' if tab.pdf.modified else ''} - {APP}" if tab else APP)
-        for a in (self.act_save, self.act_save_as, self.act_close, self.act_print, self.act_zoom_in, self.act_zoom_out, self.act_first,
-                  self.act_prev, self.act_next, self.act_last, self.act_rotate_view, self.page_box, self.zoom_box):
+        self.setWindowTitle(f"{tab.title}{' *' if tab.pdf.modified else ''} - {BRAND}" if tab else BRAND)
+        self.start.setVisible(tab is None)
+        self.tabs.setVisible(tab is not None)
+        self.mark_bar.setVisible(tab is not None)
+        if tab is None:
+            self.start.show_recent(self.recent_files())
+        for a in (self.act_save, self.act_save_as, self.act_locked, self.act_close, self.act_print, self.act_zoom_in, self.act_zoom_out, self.act_first,
+                  self.act_prev, self.act_next, self.act_last, self.page_box, self.zoom_box, self.act_copy, self.act_find, self.act_find_next,
+                  self.act_find_prev, self.act_redact_sel, *self.fit_actions, *self.bottom_actions[-2:], *self._page_menus):
             a.setEnabled(tab is not None)
         self.act_undo.setEnabled(bool(tab and tab.pdf.can_undo))
         self.act_redo.setEnabled(bool(tab and tab.pdf.can_redo))
@@ -834,44 +1098,31 @@ class MainWindow(QMainWindow):
     def _sync_page(self):
         tab = self.current_tab()
         n, cur = (tab.view.page_count, tab.view.current_page() + 1) if tab else (0, 0)
-        self.page_label.setText(f"/ {n}" if tab else "")
-        self.page_edit.setEnabled(bool(tab))
-        self.page_edit.setText(str(cur) if tab else "")
         self.page_total.setText(f" / {n} ")
         self.page_box.blockSignals(True)
         self.page_box.setMaximum(max(n, 1))
         self.page_box.setValue(max(cur, 1))
         self.page_box.blockSignals(False)
 
-    def _page_typed(self):
-        tab = self.current_tab()
-        if tab:
-            try:
-                n = int(self.page_edit.text())
-            except ValueError:
-                n = tab.view.current_page() + 1
-            tab.view.goto(min(max(n, 1), tab.view.page_count) - 1)
-            tab.view.setFocus()
-        self._sync_page()
-
     def _sync_zoom(self):
         tab = self.current_tab()
         pct = f"{tab.view.zoom_percent()}%" if tab else ""
-        self.zoom_label.setText(f"  {pct}  ")
         mode = {"page": "Fit page", "width": "Fit width"}.get(tab.view.mode if tab else None)
         self.zoom_box.setCurrentText(mode or pct)
 
     # ---- drag and drop, about -------------------------------------------------------------------
 
     def dragEnterEvent(self, e):
-        if any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
+        if dropped_files(e.mimeData()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        for u in e.mimeData().urls():
-            if u.toLocalFile().lower().endswith(".pdf"):
-                self.open_file(u.toLocalFile())
+        files = dropped_files(e.mimeData())
         e.acceptProposedAction()
+        if any(map(is_picture, files)):  # after the drop is over: a window opened inside it would leave Explorer waiting
+            QTimer.singleShot(0, lambda: self.combine(files))
+        else:
+            self.open_paths(files)
 
     # ---- update notice ----------------------------------------------------------------------------
 
@@ -927,7 +1178,7 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(f"About {APP}")
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
-            f"<b>{APP} {VERSION}</b><br>A free program to read and edit PDF files.<br><br>"
+            f"<b>{BRAND}</b><br>Version {VERSION}. A free program to read and edit PDF files.<br>{DISCLAIMER}<br><br>"
             "This program is free software under the GNU Affero General Public License v3 (AGPL-3.0). "
             "You may copy it, change it and give it to others. Anyone you give it to must be able to get the "
             f"source code.<br><br>Source code: <a href=\"{Path(src).as_uri()}\">{src}</a>")
