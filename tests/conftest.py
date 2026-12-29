@@ -172,3 +172,25 @@ def _isolate_ui_settings(request):
 def _own_pipe_name(monkeypatch, request):
     """Tests never talk to (or listen as) a real running Pahina PDF: each gets its own single-window pipe name."""
     monkeypatch.setenv("PAHINAPDF_PIPE", f"PahinaPDF-test-{os.getpid()}-{abs(hash(request.node.nodeid))}")
+
+
+@pytest.fixture(autouse=True)
+def _empty_clipboard():
+    """A copied mark left on the offscreen clipboard crashes Qt as the test process closes (the real Windows one does not)."""
+    yield
+    from PySide6.QtWidgets import QApplication
+    if QApplication.instance():
+        QApplication.clipboard().clear()
+
+
+@pytest.fixture(autouse=True)
+def _own_recovery_folder(monkeypatch, tmp_path_factory):
+    """Recovery copies of test work never go near the real ones."""
+    monkeypatch.setenv("PAHINAPDF_RECOVERY", str(tmp_path_factory.mktemp("recovery")))
+    yield
+    from PySide6.QtWidgets import QApplication
+    if QApplication.instance():  # a window a test left open must not write copies into the next test's folder
+        for w in QApplication.topLevelWidgets():
+            if getattr(w, "_keeper", None):
+                w._keeper.stop()
+

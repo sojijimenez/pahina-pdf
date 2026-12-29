@@ -7,7 +7,7 @@ Windows' own print window is not used; the only other window is the one a printe
 import math
 
 import pymupdf
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QImage, QPageLayout, QPageSize, QPainter, QTransform
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
@@ -68,6 +68,29 @@ def print_sheets(printer: QPrinter, sheets: pymupdf.Document, dpi_cap=300, progr
     finally:
         painter.end()
     return printed
+
+
+def _printer_memory() -> QSettings:
+    return QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "PahinaPDF", "PahinaPDF")
+
+
+def _is_fax(name: str) -> bool:
+    return "fax" in name.lower()
+
+
+def remember_printer(name: str):
+    """Offered first next time, also after a restart. A fax is not kept: it is never picked without being asked for."""
+    if name and not _is_fax(name):
+        PrintDialog._last_printer = name
+        _printer_memory().setValue("last_printer", name)
+
+
+def printer_order() -> list[str]:
+    """The printer used last, then the default one, then the others; faxes after every real printer."""
+    last = PrintDialog._last_printer or _printer_memory().value("last_printer")
+    default = QPrinterInfo.defaultPrinterName()
+    return sorted((i.printerName() for i in QPrinterInfo.availablePrinters()),
+                  key=lambda n: (_is_fax(n), n != last, n != default, n.lower()))
 
 
 class PrintDialog(QDialog):
@@ -229,10 +252,7 @@ class PrintDialog(QDialog):
     # ---- printers, paper -----------------------------------------------------------------------------
 
     def _fill_printers(self):
-        """The default printer first, then the others."""
-        infos = QPrinterInfo.availablePrinters()
-        names = sorted((i.printerName() for i in infos),
-                       key=lambda n: (n != PrintDialog._last_printer, n != QPrinterInfo.defaultPrinterName(), n.lower()))
+        names = printer_order()
         self.printer_box.blockSignals(True)
         self.printer_box.clear()
         self.printer_box.addItems(names)
@@ -403,7 +423,7 @@ class PrintDialog(QDialog):
         orientation = self.orientation_box.currentText() if dm.Orientation == sent else "Landscape" if dm.Orientation == 2 else "Portrait"
         self.devmode = dm
         PrintDialog._kept[name] = (dm, orientation)
-        PrintDialog._last_printer = name
+        remember_printer(name)
         self.message.setText("")
         self._read_devmode(dm, orientation)
         return True
@@ -499,5 +519,7 @@ class PrintDialog(QDialog):
             self._printing = False
             self.progress.hide()
             self.print_button.setEnabled(True)
+        if not self.printer.outputFileName():
+            remember_printer(self.printer.printerName())
         self.accept()
         return printed

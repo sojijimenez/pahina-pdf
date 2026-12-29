@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Pahina.Text" parent="android:Widget.Material.TextView">
+        <item name="android:fontFamily">@font/body</item>
+    </style>
+    <style name="Pahina.Field" parent="android:Widget.Material.EditText">
+        <item name="android:fontFamily">@font/body</item>
+    </style>
+    <style name="Pahina.Button" parent="android:Widget.Material.Button">
+        <item name="android:fontFamily">@font/head</item>
+    </style>
+    <style name="Pahina.DialogButton" parent="android:Widget.Material.Button.Borderless.Colored">
+        <item name="android:fontFamily">@font/head</item>
+    </style>
+    <style name="Pahina.Switch" parent="android:Widget.Material.CompoundButton.Switch">
+        <item name="android:fontFamily">@font/body</item>
+    </style>
+    <style name="Pahina.DialogTitle" parent="android:TextAppearance.Material.Title">
+        <item name="android:fontFamily">@font/head</item>
+    </style>
+</resources>

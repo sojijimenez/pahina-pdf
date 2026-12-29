@@ -22,6 +22,7 @@ class TextSelectTool:
         self.pages: dict[int, list[tuple]] = {}  # page -> its words: (displayed rect, text, (block, line)) in reading order
         self.first = self.last = None  # (page, index into that page's words)
         self._dragging = False
+        self._everything = False  # Ctrl+A: no column to stay in
 
     @property
     def words(self) -> list[tuple]:
@@ -36,6 +37,7 @@ class TextSelectTool:
 
     def press(self, page, pt):
         self.pages = {}
+        self._everything = False
         self.page = page
         self.first = self.last = self._nearest(page, pt)
         self._dragging = True
@@ -53,6 +55,26 @@ class TextSelectTool:
     def release(self, page, pt):
         self.move(page, pt)
         self._dragging = False
+
+    def select_word(self, page, pt):
+        """The word under the point, if there is one (a double-click)."""
+        self.pages, self._everything, self.page = {}, False, page
+        pt = pymupdf.Point(pt)
+        at = next((i for i, w in enumerate(self._words(page)) if w[0].contains(pt)), None)
+        self.first = self.last = None if at is None else (page, at)
+        self._show()
+
+    def select_all(self):
+        """All the text in the file."""
+        # ceiling: reads every page at once; select page by page if files of thousands of pages make Ctrl+A slow
+        self.pages, self._everything, self.first, self.last = {}, True, None, None
+        for page in range(self.tab.pdf.page_count):
+            words = self._words(page)
+            if words:
+                self.first = self.first or (page, 0)
+                self.last = (page, len(words) - 1)
+        self.page = self.first and self.first[0]
+        self._show()
 
     def key(self, event) -> bool:
         if event.key() == Qt.Key.Key_Escape and self.first is not None:
@@ -88,13 +110,39 @@ class TextSelectTool:
         if self.first is None or self.last is None:
             return {}
         (pa, ia), (pb, ib) = sorted((self.first, self.last))
+        column = None if self._everything else self._column((pa, ia), (pb, ib))
         out = {}
         for page in range(pa, pb + 1):
             words = self._words(page)
             lo, hi = (ia if page == pa else 0), (ib + 1 if page == pb else len(words))
-            if words[lo:hi]:
-                out[page] = words[lo:hi]
+            picked = words[lo:hi]
+            if column:
+                picked = self._without_neighbours(page, picked, column)
+            if picked:
+                out[page] = picked
         return out
+
+    def _lines(self, page) -> dict:
+        """line id -> the rectangle round its words."""
+        out = {}
+        for r, _, line in self._words(page):
+            out[line] = out[line] | r if line in out else pymupdf.Rect(r)
+        return out
+
+    def _without_neighbours(self, page, picked, column):
+        """Leave out the blocks of text that sit beside the column. A line merely set off from it (a centred or
+        right-hand line of a letter) has nothing of the column next to it and stays."""
+        lines = self._lines(page)
+        ids = {w[2] for w in picked}
+        inside = {i for i in ids if lines[i].x0 < column[1] and lines[i].x1 > column[0]}
+        beside = lambda a, b: min(a.y1, b.y1) - max(a.y0, b.y0) > min(a.height, b.height) / 2  # on the same row
+        blocks = {i[0] for i in ids - inside if any(beside(lines[i], lines[j]) for j in inside)}
+        return [w for w in picked if w[2] in inside or w[2][0] not in blocks]
+
+    def _column(self, start, end):
+        """(left, right) of the column, when the selection starts and ends in the same one; None when it crosses."""
+        a, b = (self._lines(page)[self._words(page)[i][2]] for page, i in (start, end))
+        return (min(a.x0, b.x0), max(a.x1, b.x1)) if a.x0 < b.x1 and b.x0 < a.x1 else None
 
     def _show(self):
         self.tab.view.set_selection(self.rects())

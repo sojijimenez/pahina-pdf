@@ -52,7 +52,7 @@ def add_from_picture(w, monkeypatch, tmp_path, name):
 
 def test_add_from_a_picture_then_place_it_after_the_picture_is_deleted(window, monkeypatch, tmp_path):
     w, t = window, window.current_tab()
-    assert labels(w.signature_menu) == ["Add from a picture…", "Draw a signature…", "Manage signatures…"]
+    assert labels(w.signature_menu) == ["Add from a picture…", "Draw a signature…", "Type your name…", "Manage signatures…"]
     photo = add_from_picture(w, monkeypatch, tmp_path, "Full name")
     os.remove(photo)
     assert labels(w.signature_menu)[0] == "Full name"

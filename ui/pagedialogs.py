@@ -6,7 +6,7 @@ import pymupdf
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+    QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
     QMessageBox, QPushButton, QRadioButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -35,6 +35,14 @@ def source_page_count(path: str) -> int:
         raise
     except Exception:
         raise ValueError("This file is not a PDF or is damaged. Try opening it in your browser to check.") from None
+
+
+def _locked(path: str) -> bool:
+    try:
+        with pymupdf.open(path) as doc:
+            return bool(doc.needs_pass)
+    except Exception:
+        return False  # not readable at all: source_page_count says so
 
 
 def dropped_files(mime) -> list[str]:
@@ -257,12 +265,35 @@ class CombineDialog(QDialog):
 
     def add_files(self, paths):
         for path in paths:
+            source = path
             try:
-                count = pictures.page_count(path) if pictures.is_picture(path) else source_page_count(path)
+                if pictures.is_picture(path):
+                    count = pictures.page_count(path)
+                elif _locked(path):
+                    source = self._unlock(path)
+                    if source is None:
+                        continue
+                    count = source.page_count
+                else:
+                    count = source_page_count(path)
             except (ValueError, PdfError) as e:
                 QMessageBox.warning(self, APP, f"{os.path.basename(path)}: {e}")
                 continue
-            self._add_row(os.path.basename(path), path, count, path, os.path.dirname(path))
+            self._add_row(os.path.basename(path), source, count, path, os.path.dirname(path))
+
+    def _unlock(self, path):
+        """The opened document of a password-protected PDF, or None if the user gives up."""
+        ask = f"{os.path.basename(path)} is password protected. Password:\n(The combined file will not have a password.)"
+        doc = pymupdf.open(path)
+        for _ in range(3):
+            word, ok = QInputDialog.getText(self, APP, ask, QLineEdit.EchoMode.Password)
+            if not ok:
+                break
+            if doc.authenticate(word):
+                return doc
+            ask = "That password is not right. Try again:"
+        doc.close()
+        return None
 
     def add_tab(self, tab):
         """An open tab, merged as it is now (unsaved changes and marks included)."""

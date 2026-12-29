@@ -4,9 +4,9 @@ import tempfile
 
 import pymupdf
 from PySide6.QtCore import QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
-                               QPushButton, QVBoxLayout, QWidget)
+                               QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
 from pdfcore import signature
 from pdfcore.marks import add_signature
@@ -165,6 +165,70 @@ class DrawDialog(_SignatureBox):
             return signature.clean(path)
 
 
+# Writing fonts that come with Windows, with their files (not every Qt setup lists them by itself)
+STYLES = (("Segoe Script", "segoesc.ttf"), ("Ink Free", "Inkfree.ttf"), ("Gabriola", "Gabriola.ttf"))
+
+
+def type_styles() -> list[str]:
+    have = set(QFontDatabase.families())
+    for family, file in STYLES:
+        if family not in have:
+            path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", file)
+            if os.path.exists(path):
+                have.update(QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(path)))
+    return [f for f, _ in STYLES if f in have]
+
+
+class TypeDialog(_SignatureBox):
+    def __init__(self, parent):
+        super().__init__(parent, "Type a signature")
+        self.lay.addWidget(_note("Type your name, then pick how it is written."))
+        self.text_box = QLineEdit()
+        self.text_box.setPlaceholderText("Your name")
+        self.text_box.setMaxLength(60)
+        self.lay.addWidget(self.text_box)
+        self.style_buttons = []
+        for family in type_styles():
+            button = QRadioButton("Your name")
+            button.setFont(QFont(family, 20))
+            button.setStyleSheet(f'font-family: "{family}"; font-size: 20pt;')
+            self.lay.addWidget(button)
+            self.style_buttons.append(button)
+        if self.style_buttons:
+            self.style_buttons[0].setChecked(True)
+        self.finish_layout()
+        self.text_box.textChanged.connect(self._typed)
+        self._typed("")
+        self.text_box.setFocus()
+
+    def _typed(self, text):
+        for button in self.style_buttons:
+            button.setText(text.replace("&", "&&") or "Your name")
+        self.save_button.setEnabled(bool(text.strip()) and bool(self.style_buttons))
+        if not self.name_box.isModified():
+            self.name_box.setText(text.strip()[:40])
+
+    def png(self) -> bytes:
+        """The typed name in the picked writing, cropped to the ink the same way a picture is."""
+        family = next(f for f, b in zip(type_styles(), self.style_buttons) if b.isChecked())
+        text = self.text_box.text().strip()
+        font = QFont(family)
+        font.setPixelSize(110)
+        box = QFontMetrics(font).boundingRect(text)
+        image = QImage(box.width() + 160, box.height() + 120, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        p = QPainter(image)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setFont(font)
+        p.setPen(QColor(theme.BLACK))
+        p.drawText(80 - box.x(), 60 - box.y(), text)
+        p.end()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "typed.png")
+            image.save(path)
+            return signature.clean(path)
+
+
 class ManageDialog(QDialog):
     def __init__(self, parent, store: signature.SignatureStore):
         super().__init__(parent)
@@ -233,7 +297,8 @@ class SignatureMenu(QMenu):
         if items:
             self.addSeparator()
         full = len(items) >= signature.MAX_SAVED
-        for text, slot in (("Add from a picture…", self.add_from_picture), ("Draw a signature…", self.draw)):
+        for text, slot in (("Add from a picture…", self.add_from_picture), ("Draw a signature…", self.draw),
+                           ("Type your name…", self.type_name)):
             self.addAction(text, slot).setEnabled(not full)
         if full:
             self.addAction(f"{signature.MAX_SAVED} saved is the most: delete one to add another").setEnabled(False)
@@ -261,6 +326,17 @@ class SignatureMenu(QMenu):
             png = dialog.png()
         except signature.SignatureError:
             QMessageBox.warning(self.parentWidget(), "Draw a signature", "The drawing is too small to use. Draw it larger and try again.")
+            return
+        self._keep(dialog.name_box.text(), png)
+
+    def type_name(self):
+        dialog = TypeDialog(self.parentWidget())
+        if not dialog.exec():
+            return
+        try:
+            png = dialog.png()
+        except signature.SignatureError:
+            QMessageBox.warning(self.parentWidget(), "Type a signature", "That is too short to use. Type more of your name.")
             return
         self._keep(dialog.name_box.text(), png)
 

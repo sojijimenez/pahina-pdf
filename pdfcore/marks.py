@@ -33,7 +33,7 @@ MARKUPS = {"highlight": "Highlight", "underline": "Underline", "strikeout": "Str
 _MARKUP_TYPES = {*MARKUPS.values(), "Squiggly"}  # highlights made by other programs can be selected and deleted too
 _CLOSED = {"Square", "Circle"}  # the shapes that can be filled, and can do without a line
 RED, MIN_WIDTH = (1, 0, 0), 0.5
-_OURS = {*_MARKUP_TYPES, "FreeText", "Square", "Circle", "Line", "Stamp", "Ink", "Redact"}  # Redact: so a wrong mark can be selected and removed
+_OURS = {*_MARKUP_TYPES, "FreeText", "Square", "Circle", "Line", "Stamp", "Ink", "Redact", "Text"}  # Redact: so a wrong mark can be selected and removed
 
 
 def _plain(text: str) -> str:
@@ -561,6 +561,13 @@ def add_date(page, pt, fontsize=12, **style):
     return add_text(page, pt, datetime.date.today().strftime("%m/%d/%Y"), fontsize, **style)
 
 
+def add_note(page, pt, text):
+    """A sticky note with its small icon at the point (displayed)."""
+    a = page.add_text_annot(to_unrotated(page, pt), text)
+    a.update()
+    return a
+
+
 def is_markup(annot) -> bool:
     return annot.type[1] in _MARKUP_TYPES
 
@@ -886,6 +893,36 @@ def set_mark_style(annot, color=KEEP, width=None, fontsize=None, fill=KEEP, see_
         if width is not None and not is_markup(annot):
             annot.set_border(width=max(width, MIN_WIDTH))
     annot.update()
+
+
+def mark_to_bytes(page, annot) -> bytes:
+    """One blank page holding a copy of this mark only, for the clipboard. None of the page's own content goes along."""
+    with pymupdf.open() as one:
+        one.insert_pdf(page.parent, from_page=page.number, to_page=page.number)
+        copy = one[0]
+        # annots() skips links and form fields, so the position is counted the same way on both pages
+        keep = next(i for i, a in enumerate(page.annots()) if a.xref == annot.xref)
+        kept = [a.xref for a in copy.annots()][keep]
+        one.xref_set_key(copy.xref, "Annots", f"[{kept} 0 R]")  # nothing else: no links, no fields
+        one.xref_set_key(one.pdf_catalog(), "AcroForm", "null")
+        one.xref_set_key(copy.xref, "Contents", "null")
+        one.xref_set_key(copy.xref, "Resources", "<<>>")
+        return one.tobytes(garbage=4, deflate=True)
+
+
+def paste_mark(doc, number: int, data: bytes) -> int:
+    """Add the mark from mark_to_bytes() to page `number`; returns its xref there."""
+    with pymupdf.open("pdf", data) as one:
+        doc.insert_pdf(one)
+    temp = doc.page_count - 1
+    xref = next(iter(doc[temp].annots())).xref
+    page = doc[number]
+    have = [f"{x[0]} 0 R" for x in page.annot_xrefs()]
+    doc.xref_set_key(page.xref, "Annots", "[" + " ".join([*have, f"{xref} 0 R"]) + "]")
+    doc.xref_set_key(xref, "P", f"{page.xref} 0 R")
+    doc.xref_set_key(doc[temp].xref, "Annots", "null")
+    doc.delete_page(temp)
+    return xref
 
 
 def delete_mark(page, annot):

@@ -100,7 +100,7 @@ def test_start_screen(qapp, text_pdf, monkeypatch):
     w.show()
     QApplication.processEvents()
     assert w.start.isVisible() and not w.tabs.isVisible() and not w.mark_bar.isVisible()
-    assert [b.text() for b in w.start.findChildren(QPushButton)] == ["Open a PDF…", "Combine files…", "Pictures to PDF…"]
+    assert [b.text() for b in w.start.findChildren(QPushButton)] == ["Open a PDF…", "Combine files and pictures…"]
     texts = w.start.texts()
     assert BRAND in texts and w.windowTitle() == BRAND
     called = []
@@ -133,7 +133,7 @@ def test_no_file_greys_out(qapp):
 
 def test_controls_only_for_the_tool_that_uses_them(qapp, text_pdf):
     w = MainWindow()
-    shown(w, text_pdf)
+    t = shown(w, text_pdf)
     b = w.mark_bar
 
     def visible():
@@ -142,14 +142,15 @@ def test_controls_only_for_the_tool_that_uses_them(qapp, text_pdf):
                        tick=b.tick_box)
         return {k for k, v in widgets.items() if v.isVisible()}
 
-    height = b.height()
+    top = lambda: t.view.mapTo(w, t.view.rect().topLeft()).y()
+    before = top()
     assert visible() == set()
     expect = {"highlight": {"colour"}, "underline": {"colour"}, "pen": {"colour", "line"}, "typewriter": {"colour", "fill", "font"},
               "box": {"colour", "fill", "line", "border", "font"}, "check": {"colour", "tick"}, "redact": set(), "hand": set()}
     for tool, controls in expect.items():
         w.tool_actions[tool].trigger()
         assert visible() == controls, tool
-        assert b.isVisible() and b.height() == height, tool  # the page does not move when the controls change
+        assert b.isVisible() and top() == before, tool  # the page does not move when the controls change
 
 
 def test_clicking_never_jumps_to_the_top(qapp, text_pdf):

@@ -2,13 +2,16 @@
 ; Installs for the current user only: no administrator rights, nothing outside the user's own folders and HKCU.
 
 #define AppName "Pahina PDF"
-#define AppVersion "1.2.2"
+#define AppVersion "1.3.0"
 #define AppExe "PahinaPDF.exe"
 
 [Setup]
 AppId={{F615A7EA-8407-4306-8341-51630411E87D}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppPublisher=sojicreates
+AppPublisherURL=https://sojijimenez-creates.pages.dev
+AppSupportURL=https://sojijimenez-creates.pages.dev
 DefaultDirName={localappdata}\Programs\Pahina PDF
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -41,6 +44,7 @@ Source: "..\pytest.ini"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "..\requirements-dev.txt"; DestDir: "{app}\source"; Flags: ignoreversion
 Source: "..\resources\app.ico"; DestDir: "{app}\source\resources"; Flags: ignoreversion
+Source: "..\resources\tick.png"; DestDir: "{app}\source\resources"; Flags: ignoreversion
 Source: "..\ui\*.py"; DestDir: "{app}\source\ui"; Flags: ignoreversion
 Source: "..\pdfcore\*.py"; DestDir: "{app}\source\pdfcore"; Flags: ignoreversion
 Source: "..\tests\*.py"; DestDir: "{app}\source\tests"; Flags: ignoreversion

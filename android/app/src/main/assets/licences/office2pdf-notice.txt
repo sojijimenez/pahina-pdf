@@ -1,0 +1,51 @@
+office2pdf
+Copyright 2026 office2pdf contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+office2pdf is an independent wrapper SDK. It is not affiliated with, endorsed by,
+or sponsored by The Document Foundation, nor by any commercial office suite
+vendor.
+
+================================================================================
+LibreOfficeKit (bundled payload)
+================================================================================
+The prebuilt native payload distributed with the release artifacts contains
+LibreOffice / LibreOfficeKit binaries:
+
+  LibreOfficeKit — https://www.libreoffice.org/
+  Copyright (C) The Document Foundation and LibreOffice contributors
+  Licensed under the Mozilla Public License, v. 2.0 (see MPL-2.0.txt).
+  Parts of LibreOffice are additionally licensed under the GNU Lesser General
+  Public License v3 (dynamically linked, unmodified shared libraries).
+
+  Corresponding source code: https://git.libreoffice.org/core
+  Pinned release:           libreoffice-26.2.7.3
+  Build provenance:         the F-Droid build of
+                            org.documentfoundation.libreoffice (versionCode 135),
+                            published at https://f-droid.org/packages/org.documentfoundation.libreoffice/
+  F-Droid build metadata:   https://gitlab.com/fdroid/fdroiddata/-/tree/master/metadata/org.documentfoundation.libreoffice
+
+  The payload is *not* covered by the Apache-2.0 license of this wrapper. Anyone
+  redistributing an application that embeds it must comply with the MPL-2.0
+  (and LGPLv3 for the dynamically linked parts) and preserve this notice.
+  Release builds are expected to use a payload produced by `native/docker`
+  for reproducible provenance.
+
+================================================================================
+Metric-compatible Office fonts (bundled payload)
+================================================================================
+  Carlito    — Copyright Google Inc., SIL Open Font License 1.1
+  Caladea    — Copyright Huerta Tipográfica, SIL Open Font License 1.1
+  Liberation — Copyright Red Hat / Liberation Fonts authors,
+               SIL Open Font License 1.1 (Liberation 2.x)
+
+  These fonts are metric-compatible with Calibri, Cambria, Arial, Times New
+  Roman and Courier New respectively. The upstream payload already ships them
+  under `user/fonts`; their license texts are shipped as `licenses/OFL-*.txt`.
+
+================================================================================
+Android NDK
+================================================================================
+  libc++_shared.so is provided by the Android NDK and is licensed under the
+  Apache License 2.0 with LLVM exceptions.

@@ -1,0 +1,23 @@
+Pahina PDF for Android, by sojicreates. Licensed under the GNU Affero General Public License 3.0.
+The source code link is on this screen.
+
+MuPDF 1.28.5 - reading and editing PDF files.
+Copyright (C) Artifex Software. AGPL-3.0. Source: https://mupdf.com/releases
+
+office2pdf-libreoffice (commit 42e2ae1) - Word to PDF. Apache-2.0.
+https://github.com/ibrahimGhailani/office2pdf-libreoffice
+
+LibreOffice 26.2.7.3 - the office program inside Word to PDF.
+MPL-2.0, parts LGPL-3.0 (https://www.gnu.org/licenses/lgpl-3.0.html). Source: https://git.libreoffice.org/core
+
+App fonts: Plus Jakarta Sans and DM Sans (SIL Open Font License 1.1).
+
+Fonts: Carlito, Caladea, Liberation (SIL Open Font License 1.1, https://openfontlicense.org).
+
+Tesseract4Android 4.9.0, Tesseract OCR and its English data - scan text. Apache-2.0.
+https://github.com/adaptech-cz/Tesseract4Android
+
+Leptonica - picture handling for Tesseract. BSD 2-clause, http://leptonica.org/about-the-license.html
+
+AndroidX, Kotlin and kotlinx.coroutines - Apache-2.0.
+Brotli decoder - MIT, Copyright (C) the Brotli authors, https://github.com/google/brotli

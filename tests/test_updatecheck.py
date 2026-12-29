@@ -46,21 +46,21 @@ def win(qapp, monkeypatch, tmp_path):
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path))
     w = ui.app.MainWindow()
     asked, opened = [], []
-    monkeypatch.setattr(w, "_ask_update", lambda v: asked.append(v) or True)
+    monkeypatch.setattr(w, "_show_update", lambda v: asked.append(v))
     monkeypatch.setattr(w, "_say", lambda text: asked.append(text))
     monkeypatch.setattr(ui.app.QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
     w.asked, w.opened = asked, opened
     return w
 
 
-def test_newer_version_asks_and_download_opens_the_page(win):
+def test_newer_version_shows_the_line_and_downloads_nothing_by_itself(win):
     win._update_result("99.0.0", manual=False)
-    assert win.asked == ["99.0.0"] and win.opened == [uc.DOWNLOAD_URL]
+    assert win.asked == ["99.0.0"] and win.opened == []
 
 
 def test_later_is_remembered_but_a_manual_check_asks_again(win, monkeypatch):
-    monkeypatch.setattr(win, "_ask_update", lambda v: win.asked.append(v) or False)
     win._update_result("99.0.0", manual=False)
+    win._later()
     win._update_result("99.0.0", manual=False)
     assert win.asked == ["99.0.0"] and win.opened == []
     win._update_result("99.0.0", manual=True)

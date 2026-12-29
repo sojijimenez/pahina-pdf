@@ -8,14 +8,18 @@ from pdfcore.document import PdfDoc, SaveError
 from pdfcore.pageops import write_bytes
 
 
-def save_locked_copy(pdf: PdfDoc, path: str) -> None:
-    """Write the locked copy of `pdf` as it is now to a file that does not exist yet. `pdf` is not touched."""
+def save_locked_copy(pdf: PdfDoc, path: str, drop_marks: bool = False) -> None:
+    """Write the locked copy of `pdf` as it is now to a file that does not exist yet. `pdf` is not touched.
+    `drop_marks`: the person chose to continue without applying, so the boxes are left out and the text stays."""
     if os.path.exists(path):
         raise SaveError("A locked copy is always a new file, and that one already exists. Choose a new name.")
     doc = pdf.copy_doc()
     try:
         for page in doc:
-            if next(page.annots(types=[pymupdf.PDF_ANNOT_REDACT]), None) is not None:
+            if drop_marks:
+                for xref in [a.xref for a in page.annots(types=[pymupdf.PDF_ANNOT_REDACT])]:
+                    page.delete_annot(page.load_annot(xref))
+            elif next(page.annots(types=[pymupdf.PDF_ANNOT_REDACT]), None) is not None:
                 raise SaveError("This file has redaction marks that are not applied, so what they cover would still be in the copy. "
                                 "Click Apply redactions (or delete the marks), then save the locked copy.")
         try:

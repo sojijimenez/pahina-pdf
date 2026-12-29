@@ -49,7 +49,7 @@ def test_every_colour_in_ui_comes_from_the_palette():
 
 def test_stylesheet_is_complete_and_uses_only_palette_colours():
     css = theme.stylesheet()
-    assert "@" not in css
+    assert not re.search(r"@[A-Z_]+@", css)  # every colour name filled in (the program's own folder may hold an "@")
     assert set(h.upper() for h in re.findall(r"#[0-9A-Fa-f]{6}", css)) <= _hexes(PALETTE)
     assert "2px solid #FFC000" in css  # the gold line under the toolbar
 

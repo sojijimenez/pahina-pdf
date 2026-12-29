@@ -9,6 +9,7 @@ a = Analysis(
     pathex=[ROOT],
     datas=[
         (os.path.join(ROOT, "resources", "app.ico"), "resources"),
+        (os.path.join(ROOT, "resources", "tick.png"), "resources"),
         (os.path.join(ROOT, "resources", "tessdata", "eng.traineddata"), os.path.join("resources", "tessdata")),
     ],
     # pdf2docx and win32com are imported inside functions (they are slow to load), so name them here

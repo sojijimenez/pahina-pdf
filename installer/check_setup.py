@@ -11,11 +11,11 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 # the source code that goes along (AGPL-3.0); anything else in the project folder is private until it is added here
 SOURCE = [r"LICENSE", r"README\.md", r"\.gitignore", r"main\.py", r"pytest\.ini", r"requirements(-dev)?\.txt", r"(ui|pdfcore|tests|tools)/\w+\.py",
-          r"installer/(README_FIRST\.txt|build\.cmd|release\.cmd|pahinapdf\.(iss|spec)|check_setup\.py)", r"resources/app\.ico"]
+          r"installer/(README_FIRST\.txt|build\.cmd|release\.cmd|pahinapdf\.(iss|spec)|check_setup\.py)", r"resources/(app\.ico|tick\.png)"]
 PROGRAM = "dist/PahinaPDF/"
 DOCUMENT = re.compile(r"\.(pdf|docx?|xls[xmb]?|pptx?|csv|jpe?g|png|tiff?|bmp|heic|zip|msg|eml|ini|env|pfx|key)$", re.I)
 # documents and pictures that come with the libraries the program is built from
-LIBRARY = [r"_internal/docx/templates/.*", r"_internal/base_library\.zip"]
+LIBRARY = [r"_internal/docx/templates/.*", r"_internal/base_library\.zip", r"_internal/resources/tick\.png"]
 
 
 def packed(log: str) -> list[str]:

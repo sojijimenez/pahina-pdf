@@ -13,6 +13,7 @@ import ui.app
 import ui.tooldialogs as td
 from pdfcore.convert import ConvertError
 from pdfcore.edits import apply_redactions
+from ui.redactdialog import HiddenWordsDialog
 from ui.app import MainWindow
 from ui.tooldialogs import (
     CompressDialog, ConvertDialog, OcrDialog, RedactTextDialog, WatermarkDialog, fmt_size,
@@ -389,10 +390,11 @@ def test_menu_items_open_their_dialogs_on_the_current_tab(qapp, text_pdf, monkey
 
 
 def test_apply_redactions_is_in_the_menu_and_works(qapp, text_pdf, monkeypatch):
+    monkeypatch.setattr(HiddenWordsDialog, "exec", lambda self: 0)
     w = MainWindow(); t = shown(w, text_pdf); d = RedactTextDialog(t); d.term.setText("beta"); d.apply()
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     next(a for a in w.menu_redact.actions() if a.text() == "Apply redactions").trigger()
-    assert not t.pdf.doc[0].search_for("beta"); t.undo(); t.undo(); assert not t.pdf.can_undo
+    assert not t.pdf.doc[0].search_for("beta") and not t.pdf.can_undo
 
 
 # ---- offering the result ----------------------------------------------------------------------------

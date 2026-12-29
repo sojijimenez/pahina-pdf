@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="navy">#002060</color>
+    <color name="bar">#FFFFFF</color>
+    <color name="gold">#FFC000</color>
+    <color name="surface">#F0F4FA</color>
+    <color name="card">#FFFFFF</color>
+    <color name="text">#161616</color>
+    <color name="muted">#4B5766</color>
+    <color name="desk">#C9D2DE</color>
+    <style name="Pahina" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/navy</item>
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">@color/bar</item>
+        <item name="android:fontFamily">@font/body</item>
+        <item name="android:textViewStyle">@style/Pahina.Text</item>
+        <item name="android:editTextStyle">@style/Pahina.Field</item>
+        <item name="android:buttonStyle">@style/Pahina.Button</item>
+        <item name="android:buttonBarButtonStyle">@style/Pahina.DialogButton</item>
+        <item name="android:switchStyle">@style/Pahina.Switch</item>
+        <item name="android:alertDialogTheme">@style/Pahina.Dialog</item>
+    </style>
+    <style name="Pahina.Dialog" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/navy</item>
+        <item name="android:windowTitleStyle">@style/Pahina.WindowTitle</item>
+        <item name="android:fontFamily">@font/body</item>
+        <item name="android:textViewStyle">@style/Pahina.Text</item>
+        <item name="android:editTextStyle">@style/Pahina.Field</item>
+        <item name="android:buttonStyle">@style/Pahina.Button</item>
+        <item name="android:buttonBarButtonStyle">@style/Pahina.DialogButton</item>
+        <item name="android:switchStyle">@style/Pahina.Switch</item>
+    </style>
+    <style name="Pahina.WindowTitle">
+        <item name="android:textAppearance">@style/Pahina.DialogTitle</item>
+    </style>
+</resources>

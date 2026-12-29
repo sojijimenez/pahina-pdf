@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from uihelpers import click, double_click, drag, drag_over_word, drag_over_words, key, shown, type_and_commit
 
 from pdfcore.edits import apply_redactions
+from ui.redactdialog import HiddenWordsDialog
 from pdfcore.marks import add_box, add_callout, add_shape, to_displayed, click_origin
 from ui import theme
 from ui.app import MainWindow
@@ -377,21 +378,22 @@ def test_shape_and_stamp_menus_pick_tools(qapp, text_pdf):
 def test_context_menu_copy_and_redact(qapp, text_pdf):
     t = shown(MainWindow(), text_pdf); assert t.context_menu().actions() == []
     drag_over_word(t, 0, "gamma"); acts = {a.text(): a for a in t.context_menu().actions()}
-    assert set(acts) == {"Copy", "Mark for redaction"}
+    assert set(acts) == {"Copy", "Highlight", "Underline", "Strikeout", "Mark for redaction"}
     acts["Copy"].trigger(); assert QApplication.clipboard().text() == "gamma"
     acts["Mark for redaction"].trigger(); assert annots(t)[0].type[1] == "Redact"
 
 
 def test_apply_redactions_button_asks_first(qapp, text_pdf, monkeypatch):
+    monkeypatch.setattr(HiddenWordsDialog, "exec", lambda self: 0)
     w = MainWindow(); t = shown(w, text_pdf); msgs = []
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: msgs.append(a[2]))
     w.act_apply_redactions.trigger(); assert "no redaction marks" in msgs[0] and not t.pdf.can_undo
     t.view.set_tool(RedactTool(t)); drag_over_word(t, 0, "beta")
     asked = []; monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
-    w.act_apply_redactions.trigger(); assert "for good" in asked[0] and t.pdf.doc[0].search_for("beta")
+    w.act_apply_redactions.trigger(); assert "cannot be undone" in asked[0] and t.pdf.doc[0].search_for("beta")
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     w.act_apply_redactions.trigger(); assert not t.pdf.doc[0].search_for("beta") and t.pdf.doc[0].search_for("alpha")
-    t.undo(); assert t.pdf.doc[0].search_for("beta")  # Ctrl+Z brings the text back until the file is saved
+    t.undo(); assert not t.pdf.doc[0].search_for("beta") and not t.pdf.can_undo  # no way back after Apply
 
 
 def test_marks_survive_save_and_reopen(qapp, text_pdf, tmp_path):

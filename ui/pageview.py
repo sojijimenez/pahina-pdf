@@ -3,9 +3,9 @@ import math
 from collections import OrderedDict
 
 import pymupdf
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QImage, QKeyEvent, QPainter, QPainterPath, QPen, QPixmap, QTextBlockFormat, QTextCursor, QTextOption
-from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QTextEdit
+from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QLabel, QPlainTextEdit, QTextEdit
 
 from ui import theme
 
@@ -198,9 +198,61 @@ def to_qpixmap(pix: pymupdf.Pixmap) -> QPixmap:
     return QPixmap.fromImage(img.copy())  # copy: pix.samples goes away with pix
 
 
+class _FieldEditor(QPlainTextEdit):
+    """Typing in a form field. Enter keeps it (a new line in a box of several lines, where Ctrl+Enter keeps it);
+    clicking away keeps it, Esc does not, Tab goes to the next field. Same outside shape as _Editor."""
+    committed = Signal(str)
+    cancelled = Signal()
+    moved = Signal(int)
+
+    def __init__(self, text, multiline):
+        super().__init__(text)
+        self.multiline, self._done = multiline, False
+        self.setFrameShape(QPlainTextEdit.Shape.NoFrame)
+        self.setMinimumSize(1, 1)
+        self.document().setDocumentMargin(1)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth if multiline else QPlainTextEdit.LineWrapMode.NoWrap)
+        self.setStyleSheet(f"QPlainTextEdit {{ background: {theme.WHITE}; color: {theme.BLACK}; border: 1px solid {theme.NAVY}; padding: 0; }}")
+
+    def restyle(self, **changed):
+        pass  # a field has its own look
+
+    def finish(self):
+        if not self._done:
+            self._done = True
+            self.committed.emit(self.toPlainText())
+
+    def event(self, e):
+        if e.type() == QEvent.Type.KeyPress and e.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            step = -1 if e.key() == Qt.Key.Key_Backtab else 1
+            self.finish()
+            self.moved.emit(step)
+            return True
+        return super().event(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape:
+            self._done = True
+            self.cancelled.emit()
+        elif e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (not self.multiline or e.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.finish()
+        else:
+            super().keyPressEvent(e)
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        if e.reason() != Qt.FocusReason.PopupFocusReason:  # its own right-click menu
+            self.finish()
+
+
 class PageView(QGraphicsView):
     pageChanged = Signal(int)
     zoomChanged = Signal(float)
+    clicked = Signal(int, object)  # the hand tool clicked without dragging: (page, displayed point)
+    link_at = None  # set by the tab: (page, point) -> a link there, or None
+    _hand_press = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -226,6 +278,8 @@ class PageView(QGraphicsView):
         self._highlights: dict[int, list[pymupdf.Rect]] = {}
         self._hl_now = None
         self._hl_items: list[QGraphicsRectItem] = []
+        self._field_rects, self._field_items = {}, []
+        self.field_key = None
         self._selection: dict[int, list[pymupdf.Rect]] = {}
         self._sel_items: list[QGraphicsRectItem] = []
         self._tool = None
@@ -234,6 +288,10 @@ class PageView(QGraphicsView):
         self._frame = (None, None)
         self._frame_items: list = []
         self._preview_items: list = []
+        self.hint = QLabel(self)  # over the page, so showing it moves nothing; a child of the view, not the viewport, so it never scrolls
+        self.hint.setStyleSheet(f"background: {theme.NAVY}; color: {theme.WHITE}; padding: 4px 10px; border-radius: 4px;")
+        self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hint.hide()
         self._editor = None
         self._editor_proxy = None
         self._timer = QTimer(self, singleShot=True, interval=80)
@@ -495,8 +553,21 @@ class PageView(QGraphicsView):
                 if step < 0:
                     bar.setValue(bar.maximum())
 
+    def set_hint(self, text):
+        """A short line at the top of the page view saying what to do next, or None."""
+        self.hint.setVisible(bool(text))
+        if text:
+            self.hint.setText(text)
+            self.hint.adjustSize()
+            self._place_hint()
+
+    def _place_hint(self):
+        area = self.viewport().geometry()
+        self.hint.move(area.x() + max((area.width() - self.hint.width()) // 2, 0), area.y() + 8)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._place_hint()
         if self._mode:
             self._apply_mode()
             self.goto(self._current, emit=False)
@@ -591,7 +662,67 @@ class PageView(QGraphicsView):
                     item.setPen(Qt.PenStyle.NoPen)
                     item.setZValue(2)
                     items.append(item)
+        for item in self._field_items:
+            self.scene().removeItem(item)
+        self._field_items = []
+        for page, rects in self._field_rects.items():
+            if page >= len(self._rects):
+                continue
+            for r in rects:
+                item = self.scene().addRect(self.page_to_scene(page, r), brush=QBrush(theme.FIELD_TINT))
+                item.setPen(Qt.PenStyle.NoPen)
+                item.setZValue(1)
+                self._field_items.append(item)
         self._draw_frame()
+
+    # ---- form fields ----------------------------------------------------------------------------
+
+    def set_fields(self, rects: dict[int, list]):
+        """The fields that can be filled: page -> displayed rects, shown with a light tint."""
+        self._field_rects = rects
+        self._draw_highlights()
+
+    def field_items(self) -> list:
+        return list(self._field_items)
+
+    def show_rect(self, page, rect):
+        self.ensureVisible(self.page_to_scene(page, rect), 40, 40)
+
+    def edit_field(self, page, field, on_commit, on_step):
+        """Type in a form field, over its box."""
+        self.close_editor()
+        w, h = field.rect.width, field.rect.height
+        ed = _FieldEditor(field.value, field.multiline)
+        font = QFont("Arial")
+        font.setPixelSize(max(int(round(field.size or (11 if field.multiline else min(12, h * 0.65)))), 4))
+        ed.setFont(font)
+        proxy = self.scene().addWidget(ed)
+        proxy.resize(w, h)
+        proxy.setTransformOriginPoint(0, 0)
+        proxy.setRotation(self._vrot % 360)
+        tl = field.rect.tl
+        proxy.setPos(self.page_to_scene(page, pymupdf.Rect(tl.x, tl.y, tl.x, tl.y)).topLeft())
+        proxy.setZValue(6)
+        self._editor, self._editor_proxy = ed, proxy
+
+        def done(callback=None, *args):
+            if self._editor is ed:
+                self._editor, self._editor_proxy = None, None
+            QTimer.singleShot(0, lambda: proxy.scene() and (self.scene().removeItem(proxy), proxy.deleteLater()))
+            if callback:
+                callback(*args)
+
+        ed.committed.connect(lambda t: done(on_commit, t))
+        ed.cancelled.connect(lambda: (done(), self.setFocus()))
+        ed.moved.connect(on_step)
+        ed.setFocus()
+        ed.selectAll()
+
+    def event(self, e):
+        if (e.type() == QEvent.Type.KeyPress and e.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
+                and self._editor is None and self.field_key and self.field_key(e)):
+            return True
+        return super().event(e)
 
     # ---- tools ----------------------------------------------------------------------------------
 
@@ -627,6 +758,7 @@ class PageView(QGraphicsView):
                     self._scroll_timer.start()
             e.accept()
             return
+        self._hand_press = e.position().toPoint() if self._hand and e.button() == Qt.MouseButton.LeftButton else None
         super().mousePressEvent(e)
 
     def _drag_tool(self, pos):
@@ -667,6 +799,10 @@ class PageView(QGraphicsView):
             e.accept()  # the base class would put the cursor back
             return
         super().mouseMoveEvent(e)
+        if self._hand and not e.buttons() and self.link_at:
+            hit = self.scene_to_page(self.mapToScene(e.position().toPoint()))
+            over = hit and self.link_at(*hit)
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if over else Qt.CursorShape.OpenHandCursor)
 
     def mouseReleaseEvent(self, e):
         if self._tool_gets_events() and self._press_page is not None and e.button() == Qt.MouseButton.LeftButton:
@@ -679,6 +815,11 @@ class PageView(QGraphicsView):
             e.accept()
             return
         super().mouseReleaseEvent(e)
+        press, self._hand_press = self._hand_press, None
+        if press is not None and not self._on_editor(e) and (e.position().toPoint() - press).manhattanLength() < 4:
+            hit = self.scene_to_page(self.mapToScene(press))
+            if hit:
+                self.clicked.emit(*hit)
 
     def mouseDoubleClickEvent(self, e):
         if self._tool_gets_events() and hasattr(self._tool, "double_click") and not self._on_editor(e):
@@ -695,12 +836,27 @@ class PageView(QGraphicsView):
             return
         if self._tool_gets_events() and self._tool.key(e):
             return
+        if self.field_key and self.field_key(e):
+            return
+        if e.key() == Qt.Key.Key_Space and e.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+            self.scroll_screen(-1 if e.modifiers() else 1)
+            return
         keys = {Qt.Key.Key_PageDown: self._current + 1, Qt.Key.Key_PageUp: self._current - 1,
                 Qt.Key.Key_Home: 0, Qt.Key.Key_End: len(self._rects) - 1}
         if e.key() in keys and not e.modifiers():
             self.goto(keys[e.key()])
         else:
             super().keyPressEvent(e)
+
+    def scroll_screen(self, step: int):
+        """One screenful down (1) or up (-1); at the edge of a page in single-page view, on to the next."""
+        bar = self.verticalScrollBar()
+        before = bar.value()
+        bar.setValue(before + step * max(bar.pageStep() - 40, 40))
+        if self._layout == "single" and bar.value() == before and 0 <= self._current + step < len(self._rects):
+            self.goto(self._current + step)
+            if step < 0:
+                bar.setValue(bar.maximum())
 
     # ---- selection frame, rubber band, in-place editor ------------------------------------------
 
@@ -738,7 +894,8 @@ class PageView(QGraphicsView):
 
     def set_preview(self, shape):
         """The rubber band while dragging: (page, "rect" | "ellipse" | "line", displayed point a, point b),
-        (page, "path", displayed points, None) for the pen, or None."""
+        (page, "path", displayed points, None) for the pen, (page, "callout", displayed box, pointer) for a callout's box
+        and arrow, or None."""
         for item in self._preview_items:
             self.scene().removeItem(item)
         self._preview_items = []
@@ -754,6 +911,9 @@ class PageView(QGraphicsView):
             item.setZValue(4)
             self._preview_items.append(item)
             return
+        if kind == "callout":
+            self._preview_callout(page, a, b)
+            return
         ra = self.page_to_scene(page, pymupdf.Rect(a.x, a.y, a.x, a.y)).topLeft()
         rb = self.page_to_scene(page, pymupdf.Rect(b.x, b.y, b.x, b.y)).topLeft()
         if kind == "line":
@@ -763,6 +923,22 @@ class PageView(QGraphicsView):
             item = self.scene().addEllipse(rect, self._outline()) if kind == "ellipse" else self.scene().addRect(rect, self._outline())
         item.setZValue(4)
         self._preview_items.append(item)
+
+    def _preview_callout(self, page, box, tip):
+        """The box, and an open arrow to `tip` from the middle of the side nearest it (where add_callout joins it)."""
+        at = lambda x, y: self.page_to_scene(page, pymupdf.Rect(x, y, x, y)).topLeft()
+        mx, my = (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2
+        start = min([(box.x0, my), (box.x1, my), (mx, box.y0), (mx, box.y1)], key=lambda s: math.dist(s, (tip.x, tip.y)))
+        a, b = at(*start), at(tip.x, tip.y)
+        pen = self._outline()
+        items = [self.scene().addRect(QRectF(at(box.x0, box.y0), at(box.x1, box.y1)), pen),
+                 self.scene().addLine(a.x(), a.y(), b.x(), b.y(), pen)]
+        angle, size = math.atan2(a.y() - b.y(), a.x() - b.x()), 10 / self.transform().m11()
+        for turn in (-0.45, 0.45):
+            items.append(self.scene().addLine(b.x(), b.y(), b.x() + size * math.cos(angle + turn), b.y() + size * math.sin(angle + turn), pen))
+        for item in items:
+            item.setZValue(4)
+        self._preview_items.extend(items)
 
     @property
     def editor(self):

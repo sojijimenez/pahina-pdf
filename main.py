@@ -53,6 +53,12 @@ def main(argv=None) -> int:
     win.showMaximized()  # opens full screen, as the user prefers
     for path in argv[1:]:
         win.open_file(path)
+    def carry_on():
+        win.offer_recovery()  # work left unsaved when the app or the computer stopped
+        if not argv[1:]:
+            win.restore_session()  # after it, so a recovered file is not opened a second time
+
+    QTimer.singleShot(0, carry_on)
     QTimer.singleShot(3000, win._check_updates)  # a moment after the window is up
     return app.exec()
 

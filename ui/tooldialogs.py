@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from pdfcore.compress import LEVELS, compress
 from pdfcore.convert import Cancelled, to_excel, to_images, to_text, to_word
 from pdfcore.document import PdfDoc, PdfError
-from pdfcore.edits import add_watermark, mark_text_matches
+from pdfcore.edits import add_page_numbers, add_watermark, mark_text_matches
 from pdfcore.ocr import ocr_document
 from pdfcore.pageops import extract_pages, unique_path
 from pdfcore.pagerange import parse_ranges
@@ -178,6 +178,63 @@ class WatermarkDialog(_Dialog):
             return False
         self.tab.pdf.checkpoint()
         add_watermark(self.tab.pdf.doc, pages, **self.values())
+        self.tab.refresh(pages)
+        self.accept()
+        return True
+
+
+# ---- page numbers ---------------------------------------------------------------------------------------
+
+class PageNumbersDialog(_Dialog):
+    def __init__(self, tab):
+        super().__init__(tab, "Page numbers")
+        self.setMinimumWidth(420)
+        self.position = QComboBox()
+        self.position.addItems(["Bottom", "Top"])
+        self.align = QComboBox()
+        self.align.addItems(["Centre", "Left", "Right"])
+        self.start_box = QSpinBox()
+        self.start_box.setRange(0, 999999)
+        self.start_box.setValue(1)
+        self.size_box = QSpinBox()
+        self.size_box.setRange(6, 72)
+        self.size_box.setValue(11)
+        self.pages = QLineEdit(placeholderText="blank = all pages, or like 2-9")
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumSize(250, 330)
+        for label, w in (("Where:", self.position), ("Side:", self.align), ("First number:", self.start_box),
+                         ("Size:", self.size_box), ("Pages:", self.pages)):
+            self.form.addRow(label, w)
+        self.lay.insertWidget(1, self.preview)
+        self.go.setText("Apply")
+        self.finish_layout()
+        for signal in (self.position.currentIndexChanged, self.align.currentIndexChanged, self.start_box.valueChanged,
+                       self.size_box.valueChanged):
+            signal.connect(lambda _: self.update_preview())
+        self.go.clicked.connect(self.accept_and_apply)
+        self.update_preview()
+
+    def values(self) -> dict:
+        return dict(start=self.start_box.value(), top=self.position.currentText() == "Top",
+                    align=("center", "left", "right")[self.align.currentIndex()], fontsize=self.size_box.value())
+
+    def update_preview(self):
+        """The current page with its number, drawn on a one-page copy."""
+        one = extract_pages(self.tab.pdf.doc, [self.tab.view.current_page()])
+        add_page_numbers(one, [0], **self.values())
+        pix = one[0].get_pixmap(matrix=pymupdf.Matrix(250 / one[0].rect.width, 250 / one[0].rect.width), alpha=False)
+        from ui.pageview import to_qpixmap
+        self.preview.setPixmap(to_qpixmap(pix))
+
+    def accept_and_apply(self) -> bool:
+        try:
+            pages = parse_ranges(self.pages.text(), self.tab.pdf.page_count)
+        except ValueError as e:
+            _red(self.message, str(e))
+            return False
+        self.tab.pdf.checkpoint()
+        add_page_numbers(self.tab.pdf.doc, pages, **self.values())
         self.tab.refresh(pages)
         self.accept()
         return True

@@ -69,7 +69,8 @@ def test_an_update_leaves_only_source_code_in_the_source_folder():
 def test_the_check_names_every_file_that_does_not_belong(tmp_path):
     m = _check_setup(); r = str(ROOT)
     good = [r + p for p in (r"\installer\..\ui\app.py", r"\installer\..\LICENSE", r"\dist\PahinaPDF\PahinaPDF.exe",
-                            r"\dist\PahinaPDF\_internal\docx\templates\default.docx", r"\dist\PahinaPDF\_internal\base_library.zip")]
+                            r"\dist\PahinaPDF\_internal\docx\templates\default.docx", r"\dist\PahinaPDF\_internal\base_library.zip",
+                            r"\dist\PahinaPDF\_internal\resources\tick.png")]  # the app's own white tick
     bad = [r + p for p in (r"\installer\..\Audit memo (OCR).pdf", r"\installer\..\notes.txt", r"\installer\..\AGENTS.md", r"\installer\..\ui\photo.jpg",
                            r"\installer\..\_working\x.py", r"\dist\PahinaPDF\_internal\memo.PDF")] + [r"C:\Users\x\secret.key"]
     log = "Reading file\n" + "".join(f"   Compressing: {p}\n" for p in good + bad) + "   Compressing Setup program executable\n"

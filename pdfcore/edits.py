@@ -18,6 +18,20 @@ def add_watermark(doc, pages, text, fontsize=60, color=(0.8, 0, 0), angle=45, op
                          morph=(to_unrotated(page, c), pymupdf.Matrix(angle)))
 
 
+def add_page_numbers(doc, pages, start=1, top=False, align="center", fontsize=11):
+    """A number on each of `pages`, counting from `start`, upright as the page is shown."""
+    margin = 36
+    for number, i in enumerate(pages, start):
+        page = doc[i]
+        page.wrap_contents()
+        text = str(number)
+        w = pymupdf.get_text_length(text, fontname="helv", fontsize=fontsize)
+        x = {"left": margin, "center": (page.rect.width - w) / 2, "right": page.rect.width - margin - w}[align]
+        y = margin if top else page.rect.height - margin + fontsize * 0.7
+        page.insert_text(to_unrotated(page, (x, y)), text, fontname="helv", fontsize=fontsize, color=(0, 0, 0),
+                         rotate=page.rotation)
+
+
 def mark_redaction(page, rect):
     return page.add_redact_annot(to_unrotated(page, rect), fill=(0, 0, 0))
 

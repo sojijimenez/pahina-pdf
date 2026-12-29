@@ -1,5 +1,8 @@
 """The USAD look: navy is the main colour, gold the accent, red a warning, green "ready". Light theme, Segoe UI.
 Every colour in ui/ comes from here (tokens: _working/design/palette.json; where each goes: THEME.md)."""
+import sys
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QApplication
@@ -31,16 +34,17 @@ def rgba(color: str, percent: int) -> QColor:
 HIGHLIGHT = rgba(GOLD, 45)  # find matches
 HIGHLIGHT_NOW = rgba(ORANGE, 55)  # the current match
 SELECTION = rgba(NAVY, 30)  # selected text
+FIELD_TINT = rgba(NAVY, 18)  # a form field that can be filled
 REDACT_FILL = rgba(RED, 20)  # a redaction mark before Apply
 
 QSS = """
 QMainWindow, QDialog, QWidget { background: @SURFACE@; color: @TEXT@; }
 QDialog { background: @WHITE@; border-top: 3px solid @GOLD@; }
 QLabel, QRadioButton, QCheckBox { background: transparent; }
-QCheckBox::indicator, QRadioButton::indicator { width: 13px; height: 13px; border: 2px solid @NAVY@; background: @WHITE@; }
-QCheckBox::indicator { border-radius: 3px; }
+QCheckBox::indicator, QAbstractItemView::indicator, QRadioButton::indicator { width: 13px; height: 13px; border: 2px solid @NAVY@; background: @WHITE@; }
+QCheckBox::indicator, QAbstractItemView::indicator { border-radius: 3px; }
 QRadioButton::indicator { border-radius: 8px; }
-QCheckBox::indicator:checked { background: @NAVY@; }
+QCheckBox::indicator:checked, QAbstractItemView::indicator:checked { background: @NAVY@; image: url(@TICK@); }
 QRadioButton::indicator:checked { background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 @NAVY@, stop:0.55 @NAVY@, stop:0.65 @WHITE@, stop:1 @WHITE@); }
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: @BORDER@; }
 /* spin boxes are left to the Fusion style: a stylesheet on them removes their arrows */
@@ -55,28 +59,34 @@ QMenu::item:selected { background: @NAVY@; color: @WHITE@; }
 QMenu::item:disabled { color: @SLATE@; }
 QMenu::separator { height: 1px; background: @BORDER@; margin: 3px 6px; }
 
-QToolBar { background: @SURFACE@; border: none; border-bottom: 2px solid @GOLD@; spacing: 3px; padding: 2px; }
+QToolBar { background: @SURFACE@; border: none; spacing: 3px; padding: 2px; }
 QToolBar::separator { background: @BORDER@; width: 1px; margin: 4px 4px; }
-QToolButton { background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 3px; }
+QToolButton { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px; }
 QToolButton:hover { background: @WHITE@; border: 1px solid @BORDER@; }
-QToolButton:pressed, QToolButton:checked { background: @NAVY@; color: @WHITE@; border: 1px solid @NAVY@; border-bottom: 3px solid @GOLD@; }
+QToolButton:pressed, QToolButton:checked { background: @NAVY@; color: @WHITE@; border: 1px solid @NAVY@; }
 QToolButton:disabled { color: @BORDER@; }
-QToolBar#ribbonHolder { padding: 0; spacing: 0; }
+QToolButton#qt_toolbar_ext_button { min-width: 18px; color: @NAVY@; font-size: 14pt; font-weight: bold; }
+QToolBar#markBar { padding: 0; spacing: 2px; }
+QToolBar#markBar QComboBox, QToolBar#markBar QLineEdit { padding: 0 4px; }
+QToolBar#markBar QAbstractSpinBox, QToolBar#markBar QToolButton { padding-top: 0; padding-bottom: 0; }
+QTabWidget#ribbon QTabBar::tab { min-height: 22px; }
+QToolBar#ribbonHolder { padding: 0; spacing: 0; border-bottom: 2px solid @GOLD@; }  /* the one gold line */
 QTabWidget#ribbon QToolBar { border: none; }
 
 QTabWidget::pane { border: none; border-top: 1px solid @BORDER@; }
 QTabBar::tab { background: @WHITE@; color: @NAVY@; border: 1px solid @BORDER@; border-bottom: none; padding: 5px 12px; margin-right: 2px; }
-QTabBar::tab:selected { background: @NAVY@; color: @WHITE@; border-bottom: 3px solid @GOLD@; }
+QTabBar::tab:selected { background: @NAVY@; color: @WHITE@; }
 QTabBar::close-button:hover { background: @FIELD_NAVY@; }
 
 QStatusBar { background: @SURFACE@; border-top: 1px solid @BORDER@; }
 QStatusBar QLabel { color: @SLATE@; }
 
-QPushButton { background: @WHITE@; color: @NAVY@; border: 1px solid @BORDER@; border-radius: 3px; padding: 4px 14px; }
+QPushButton { background: @WHITE@; color: @NAVY@; border: 1px solid @BORDER@; border-radius: 6px; padding: 4px 14px; }
 QPushButton:hover { background: @FIELD_NAVY@; color: @WHITE@; border-color: @FIELD_NAVY@; }
 QPushButton:disabled { color: @SLATE@; background: @SURFACE@; }
-QPushButton[primary="true"] { background: @NAVY@; color: @WHITE@; border-color: @NAVY@; }
-QPushButton[primary="true"]:hover { background: @FIELD_NAVY@; }
+QPushButton[primary="true"], QMessageBox QPushButton:default { background: @GOLD@; color: @NAVY@; border-color: @GOLD@; font-weight: bold; }
+QPushButton[primary="true"]:hover, QMessageBox QPushButton:default:hover { background: @ORANGE@; color: @NAVY@; border-color: @ORANGE@; }
+QPushButton[primary="true"]:disabled { background: @SURFACE@; color: @SLATE@; border-color: @BORDER@; }
 
 QLineEdit, QComboBox, QPlainTextEdit { background: @WHITE@; color: @TEXT@; border: 1px solid @BORDER@; border-radius: 3px; padding: 2px 4px; selection-background-color: @NAVY@; selection-color: @WHITE@; }
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border: 1px solid @NAVY@; }
@@ -98,7 +108,7 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QListWidget { background: @SURFACE@; border: none; border-right: 1px solid @BORDER@; }
-#findbar { background: @SURFACE@; border-top: 2px solid @GOLD@; }
+#findbar { background: @SURFACE@; border-top: 1px solid @BORDER@; }
 """
 
 
@@ -127,7 +137,8 @@ def line_icon(kind: str, color: str = NAVY, size: int = 16) -> QIcon:
 
 
 def stylesheet() -> str:
-    out = QSS
+    bundle = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parent.parent)
+    out = QSS.replace("@TICK@", f'"{(bundle / "resources" / "tick.png").as_posix()}"')
     for name, value in globals().items():
         if name.isupper() and isinstance(value, str) and value.startswith("#"):
             out = out.replace(f"@{name}@", value)

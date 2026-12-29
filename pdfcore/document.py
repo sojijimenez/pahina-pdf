@@ -1,4 +1,5 @@
 """One open PDF: loaded into memory (never locked), safe save, undo/redo."""
+import hashlib
 import os
 from itertools import count
 
@@ -6,6 +7,7 @@ import pymupdf
 from pymupdf import mupdf
 
 UNDO_LIMIT = 20
+UNDO_BYTES = 400_000_000  # and no more than this is held for them
 
 
 class PdfError(Exception):
@@ -38,6 +40,17 @@ def _write_snapshot(doc) -> bytes:
     return pymupdf.JM_BinFromBuffer(buffer)
 
 
+def _lost_something(doc: pymupdf.Document, data: bytes) -> bool:
+    """Many ordinary files need a small repair, so that alone says nothing. A file that was cut off
+    no longer ends with its end mark; otherwise look for a page whose contents are gone."""
+    if doc.is_repaired and b"%%EOF" not in data[-20000:]:
+        return True
+    try:
+        return any(not doc.xref_is_stream(x) for page in doc for x in page.get_contents())
+    except Exception:  # a page that cannot even be loaded
+        return True
+
+
 class PdfDoc:
     def __init__(self, doc: pymupdf.Document, path: str | None, password: str | None = None):
         self.doc = doc
@@ -45,10 +58,14 @@ class PdfDoc:
         self._password = password
         self.name = None  # the name an unsaved new document would be saved under (see new)
         self.folder = None  # and the folder to suggest for it
-        self._undo: list[tuple[int, bytes]] = []
-        self._redo: list[tuple[int, bytes]] = []
+        self._undo: list[tuple[int, tuple[bytes, bytes]]] = []  # (revision, (shared start, what follows it))
+        self._redo: list[tuple[int, tuple[bytes, bytes]]] = []
+        self._base: bytes | None = None  # the start the next steps are likely to share
         self._revs = count(1)
         self._rev = self._saved_rev = 0
+        self.redacted = False  # something was removed for good and not yet saved under a new name
+        self._on_disk = None  # fingerprint of the file as last read or written here
+        self.damaged = False  # opened only by repair, with something lost; not yet saved under a new name
 
     @classmethod
     def open(cls, path: str, password: str | None = None) -> "PdfDoc":
@@ -58,7 +75,20 @@ class PdfDoc:
         except OSError:
             raise OpenError("This file cannot be read. Check that it still exists and is not locked by another program.") from None
         doc = cls._parse(data, password)
-        return cls(doc, str(path), password)
+        pdf = cls(doc, str(path), password)
+        pdf._on_disk = hashlib.sha256(data).digest()
+        pdf.damaged = _lost_something(doc, data)
+        return pdf
+
+    def changed_on_disk(self) -> bool:
+        """Something else wrote to the file since it was opened or last saved. A missing file has nothing to lose."""
+        if not self.path or self._on_disk is None:
+            return False
+        try:
+            with open(self.path, "rb") as f:
+                return hashlib.sha256(f.read()).digest() != self._on_disk
+        except OSError:
+            return False
 
     @classmethod
     def new(cls, doc: pymupdf.Document, name: str, folder: str | None = None, password: str | None = None) -> "PdfDoc":
@@ -101,13 +131,25 @@ class PdfDoc:
     def can_redo(self) -> bool:
         return bool(self._redo)
 
-    def _snapshot(self) -> tuple[int, bytes]:
-        # shortcut: 20 whole-file copies in memory, and after an undo a copy also holds the replaced versions of
-        # changed objects (a save drops them); fine up to about 100 MB, keep only the changes if big scans use too much
+    def _snapshot(self) -> tuple[int, tuple[bytes, bytes]]:
+        """The document now. A snapshot is the bytes it was loaded from plus what changed since, so steps keep that
+        start once between them and only their own changes each."""
         try:
-            return self._rev, _write_snapshot(self.doc)
+            data = _write_snapshot(self.doc)
         except Exception:  # damaged or new document: write it all. KEEP: a protected file stays protected
-            return self._rev, self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP)
+            data = self.doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP)
+        if self._base is None or not data.startswith(self._base):
+            self._base = data
+        return self._rev, (self._base, data[len(self._base):])
+
+    def _trim(self):
+        """Forget the oldest steps beyond the count or the memory ceiling; the newest one always stays."""
+        del self._undo[:-UNDO_LIMIT]
+        while len(self._undo) > 1:
+            starts = {id(b): len(b) for _, (b, _t) in self._undo}
+            if sum(starts.values()) + sum(len(t) for _, (_b, t) in self._undo) <= UNDO_BYTES:
+                break
+            del self._undo[0]
 
     def copy_doc(self) -> pymupdf.Document:
         """An independent, readable copy of the document as it is now, for work in a thread: the screen never
@@ -119,6 +161,16 @@ class PdfDoc:
         self.checkpoint()
         self.doc = doc
 
+    def seal(self) -> None:
+        """After redaction: rewrite the document so nothing removed is left in memory, and forget every undo step."""
+        data = self.doc.tobytes(garbage=3, deflate=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+        self.doc = self._parse(data, self._password)
+        self._undo.clear()
+        self._redo.clear()
+        self._base = None  # it holds what was just removed
+        self._rev = next(self._revs)
+        self.redacted = True
+
     def drop_checkpoint(self) -> None:
         """Forget the last checkpoint: the step it was taken for changed nothing."""
         if self._undo:
@@ -127,7 +179,7 @@ class PdfDoc:
     def checkpoint(self) -> None:
         """Call before every change."""
         self._undo.append(self._snapshot())
-        del self._undo[:-UNDO_LIMIT]
+        self._trim()
         self._redo.clear()
         self._rev = next(self._revs)
 
@@ -135,8 +187,8 @@ class PdfDoc:
         if not src:
             return False
         dst.append(self._snapshot())
-        self._rev, data = src.pop()
-        self.doc = self._parse(data, self._password)
+        self._rev, (start, tail) = src.pop()
+        self.doc = self._parse(start + tail if tail else start, self._password)
         return True
 
     def undo(self) -> bool:
@@ -165,4 +217,7 @@ class PdfDoc:
                 "Your original file was not changed. Try Save As with a new name."
             ) from None
         self.path = target
+        self._on_disk = hashlib.sha256(data).digest()
         self._saved_rev = self._rev
+        self.damaged = False
+        self.redacted = False

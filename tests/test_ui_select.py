@@ -171,26 +171,18 @@ def test_double_click_edits_the_selected_text_mark(qapp, text_pdf):
 
 # ---- a drag on a scan says why nothing was selected -----------------------------------------------------------
 
-SCAN_HINT = "This page is a scan, so it has no text to select. Click Tools, then OCR (make searchable), then try again."
+SCAN_HINT = "This page is a picture. To select its text, click Convert, then Make searchable (OCR)."
 
 
 def hint(w):
-    return w.statusBar().currentMessage()
+    t = w.current_tab()
+    return "" if t.scan_line.isHidden() else t.scan_text.text()
 
 
 def test_a_drag_on_a_scan_explains_that_ocr_comes_first(qapp, scanned_pdf):
     w = MainWindow(); t = shown(w, scanned_pdf); w.show()
     drag(t, 0, (80, 120), (300, 160))
     assert hint(w) == SCAN_HINT and t.text_tool.text() == ""
-
-
-def test_the_hint_is_shown_for_8_seconds(qapp, scanned_pdf, monkeypatch):
-    from PySide6.QtWidgets import QStatusBar
-    shown_for = []
-    real = QStatusBar.showMessage
-    monkeypatch.setattr(QStatusBar, "showMessage", lambda self, text, ms=0: (shown_for.append((text, ms)), real(self, text, ms))[1])
-    w = MainWindow(); t = shown(w, scanned_pdf); drag(t, 0, (80, 120), (300, 160))
-    assert (SCAN_HINT, 8000) in shown_for
 
 
 def test_a_plain_click_on_a_scan_says_nothing(qapp, scanned_pdf):
@@ -208,7 +200,6 @@ def test_a_drag_over_real_words_says_nothing_and_selects(qapp, text_pdf):
 def test_after_ocr_the_same_drag_selects_the_word_and_says_nothing(qapp, scanned_pdf):
     from pdfcore.ocr import ocr_document
     w = MainWindow(); t = shown(w, scanned_pdf); drag(t, 0, (80, 120), (300, 160)); assert hint(w) == SCAN_HINT
-    w.statusBar().clearMessage()
     t.pdf.checkpoint(); ocr_document(t.pdf.doc); t.refresh()
     drag_over_word(t, 0, "Invoice"); assert hint(w) == "" and t.text_tool.text() == "Invoice"
 

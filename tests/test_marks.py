@@ -78,8 +78,9 @@ def test_select_move_edit_delete(text_pdf):
 
 
 def test_mark_at_finds_foreign_highlights_but_ignores_other_annotations(text_pdf):
-    page = open_(text_pdf)[0]; page.add_highlight_annot(page.search_for("alpha")[0]); page.add_text_annot((300, 300), "note")
-    assert mark_at(page, (80, 108)).type[1] == "Highlight" and mark_at(page, (305, 305)) is None
+    page = open_(text_pdf)[0]; page.add_highlight_annot(page.search_for("alpha")[0]); page.add_text_annot((300, 300), "note"); page.add_caret_annot((400, 400))
+    assert mark_at(page, (80, 108)).type[1] == "Highlight" and mark_at(page, (405, 405)) is None
+    assert mark_at(page, (305, 305)).type[1] == "Text"  # sticky notes can be picked up, moved and deleted
 
 
 def test_set_mark_style(text_pdf):

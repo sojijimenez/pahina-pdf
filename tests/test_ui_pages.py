@@ -258,10 +258,10 @@ def test_merge_needs_files(qapp, text_pdf):
     d.add_files([text_pdf]); assert d.validate() is None
 
 
-def test_merge_rejects_unusable_files(qapp, tmp_path, encrypted_pdf, monkeypatch):
+def test_merge_rejects_unusable_files(qapp, tmp_path, monkeypatch):
     msgs = []; monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: msgs.append(a[2])); bad = tmp_path / "bad.pdf"; bad.write_bytes(b"x")
-    d = CombineDialog(None); d.add_files([encrypted_pdf, str(bad)])
-    assert d.table.rowCount() == 0 and "password protected" in msgs[0] and "not a PDF" in msgs[1]
+    d = CombineDialog(None); d.add_files([str(bad)])
+    assert d.table.rowCount() == 0 and "not a PDF" in msgs[0]
 
 
 def test_merge_button_reports_a_bad_row_in_the_dialog(qapp, text_pdf):

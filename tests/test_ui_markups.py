@@ -94,7 +94,7 @@ def test_on_a_scan_highlight_is_a_dragged_box(qapp, scanned_pdf, page_no):
 
 def test_on_a_scan_underline_says_why_nothing_happened(qapp, scanned_pdf):
     w = MainWindow(); t = shown(w, scanned_pdf); use(w, "underline"); drag(t, 0, (100, 100), (260, 130))
-    assert annots(t) == [] and "scan" in w.statusBar().currentMessage()
+    assert annots(t) == [] and t.scan_line.isVisible() and "picture" in t.scan_text.text()
 
 
 @pytest.mark.parametrize("kind", ["highlight", "underline", "strikeout", "pen", "check", "cross"])
